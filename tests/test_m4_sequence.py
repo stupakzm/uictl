@@ -126,6 +126,12 @@ try:
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("29 42 183 184\n")
     os.chmod(os.path.join(cfg, "policy"), 0o600)
+    # A client with no `keys=` may press no keys (M11), so this suite's
+    # client is named and given every key: the allowlist above is what is
+    # under test here, not the profile.
+    with open(os.path.join(cfg, "clients"), "w") as f:
+        f.write("seqtest untrusted keys=full\n")
+    os.chmod(os.path.join(cfg, "clients"), 0o600)
 
     d = subprocess.Popen(["./uictld"], env=dict(os.environ, HOME=home),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,

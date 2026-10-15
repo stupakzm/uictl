@@ -79,6 +79,8 @@ static const char *result_name(uint16_t r) {
     return "nobody answered the confirmation prompt";
   case UICTL_RES_NOT_CONFIRMER:
     return "not allowed to act as the confirmer";
+  case UICTL_RES_KEY_NOT_IN_PROFILE:
+    return "keycode is not in this client's key profile";
   default:
     return "unknown result code";
   }
@@ -122,6 +124,22 @@ static void explain(uint16_t result, long detail) {
             "        NO keys at all — that is deliberate default-deny, not "
             "a bug.\n",
             detail, detail);
+    break;
+  case UICTL_RES_KEY_NOT_IN_PROFILE:
+    fprintf(stderr,
+            "  why:  keycode %ld is allowed by ~/.config/uictl/policy, but "
+            "this client's\n"
+            "        key profile does not include it. a client with no "
+            "`keys=` gets the\n"
+            "        `none` profile: no keys at all. that is deliberate "
+            "default-deny.\n"
+            "  fix:  add `keys=PROFILE` to this client's line in "
+            "~/.config/uictl/clients,\n"
+            "        e.g. `keys=text`, `keys=no-fkeys` or `keys=full`, then "
+            "restart uictld.\n"
+            "        a profile can only narrow the policy file, never "
+            "widen it.\n",
+            detail);
     break;
   case UICTL_RES_DENIED_BY_POLICY:
     /* Three different situations share this code, and the advice has to

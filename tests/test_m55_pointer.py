@@ -149,7 +149,7 @@ def make_home(prefix="uictl-m55-"):
         f.write("183-194\n")
     os.chmod(os.path.join(cfg, "policy"), 0o600)
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("pointer interactive\nuictl interactive\n")
+        f.write("pointer interactive keys=full\nuictl interactive keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
     return home
 

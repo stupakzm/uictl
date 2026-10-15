@@ -141,6 +141,53 @@ int uinput_key_seq(int fd, const struct uinput_key_event *evs, size_t n);
    no build in between can turn a socket into an arbitrary keystroke. */
 int uinput_keycode_denied(uint16_t code, const char **why_out);
 
+/* ---- key groups (M11) -----------------------------------------------
+   Named sets of keycodes, so a per-client key profile can say "letters
+   and digits" instead of listing numbers nobody can look up.
+
+   They live here and not in the daemon for the same reason the deny-list
+   does: they are written in kernel keycode names (KEY_A, KEY_LEFTCTRL,
+   ...), and <linux/input-event-codes.h> stays inside src/platform/. The
+   daemon asks "is this code in that group" and never learns a key name.
+
+   Groups are a vocabulary, not a policy. A group says what a key IS;
+   whether a client may press it is decided by the allowlist and the
+   client's profile. The deny-list is separate and wins over everything:
+   a code can be in a group (KEY_BRIGHTNESSUP is in `media`) and still be
+   refused. Groups are not disjoint where the real keyboard is not (the
+   keypad Enter is in `numpad`, not `space`), but every code is in at most
+   one group, which the self-test enforces so a profile that subtracts a
+   group removes exactly what its name says. */
+enum uinput_key_group {
+  UINPUT_GROUP_LETTERS,
+  UINPUT_GROUP_DIGITS,
+  UINPUT_GROUP_PUNCT,
+  UINPUT_GROUP_SPACE, /* Space, Enter, Tab, Backspace */
+  UINPUT_GROUP_SHIFT,
+  UINPUT_GROUP_EDIT,
+  UINPUT_GROUP_NAV,
+  UINPUT_GROUP_NUMPAD,
+  UINPUT_GROUP_CTRL,
+  UINPUT_GROUP_ALT,
+  UINPUT_GROUP_META,
+  UINPUT_GROUP_FKEYS,
+  UINPUT_GROUP_MEDIA,
+  UINPUT_GROUP_SYSTEM,
+  UINPUT_GROUP__COUNT
+};
+
+const char *uinput_group_name(enum uinput_key_group g);
+
+/* 0 and *out set if `name` is a group, -1 otherwise. */
+int uinput_group_from_name(const char *name, enum uinput_key_group *out);
+
+/* Non-zero if `code` belongs to group `g`. */
+int uinput_key_in_group(uint16_t code, enum uinput_key_group g);
+
+/* Validate the group table itself. Called by uinput_open(); non-zero means
+   the table is malformed and the daemon must not start. */
+int uinput_key_group_selftest(void);
+
 /* Validate the deny table itself. Called by uinput_open(); exposed so a
    future test or tool can run it. Non-zero means the table is malformed
    and the daemon must not start. */

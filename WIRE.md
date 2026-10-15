@@ -603,7 +603,7 @@ The name is looked up in `~/.config/uictl/clients`, read **once at
 startup**, one entry per line:
 
 ```
-<name> <class> [confirm] [confirmer] [exe=/abs/path]
+<name> <class> [confirm] [confirmer] [exe=/abs/path] [keys=PROFILE]
                [reconnect=never|backoff[:BASE_MS[:MAX_TRIES]]]
 ```
 
@@ -614,6 +614,7 @@ It yields:
 | class | `untrusted` (5/s), `standard` (20/s), `interactive` (100/s) |
 | roles | `confirm` (device requests need a human, §7), `confirmer` (may subscribe) |
 | binary binding | `exe=` — the name may only be claimed by that executable |
+| key profile | `keys=` — which keys this client may press; **none** if absent (§5B.0.1) |
 | reconnect advice | returned in the response, §8.6 |
 
 **A name not in the registry — or no registry file at all — is
@@ -694,6 +695,7 @@ already knows to the same meaning.
 | 17 | `ERR_CONFIRM_DENIED` | terminal | a human saw it and said no |
 | 18 | `ERR_CONFIRM_TIMEOUT` | retryable | nobody answered in time |
 | 19 | `ERR_NOT_CONFIRMER` | terminal | `SUBSCRIBE` from a client without the `confirmer` role, or a second subscriber |
+| 20 | `ERR_KEY_NOT_IN_PROFILE` | fixable | on the allowlist, but not in *this client's* key profile (§5B.0.1) |
 
 ## 4.2 The five classes
 
@@ -711,7 +713,9 @@ abandoned a condition that clears in milliseconds.
 **fixable** — retrying identically fails, but a stated change to local
 configuration makes it work. The client SHOULD say what the change is.
 `ERR_KEY_NOT_ALLOWED` ("add the keycode to `~/.config/uictl/policy` and
-restart the daemon"), `ERR_CONFIRM_UNAVAILABLE` ("run `uictl-confirm`").
+restart the daemon"), `ERR_KEY_NOT_IN_PROFILE` ("change this client's `keys=`
+in `~/.config/uictl/clients` and restart the daemon"),
+`ERR_CONFIRM_UNAVAILABLE` ("run `uictl-confirm`").
 
 **retryable** — the daemon is momentarily out of room, or another
 connection is mid-gesture, or you are going too fast. Back off and try
@@ -740,6 +744,12 @@ reason is that the *right client response differs*:
   never work, do something else". Telling a user to edit their policy
   file for a deny-listed key sends them to do something that cannot
   succeed.
+- **`ERR_KEY_NOT_ALLOWED` vs `ERR_KEY_NOT_IN_PROFILE`.** Both are one line
+  of configuration away from working, in *different files*. A key missing
+  from the user's policy file is cured by editing that file, for everyone;
+  a key missing from a client's profile is cured by changing that one
+  client's `keys=`. Collapsing them would send a user to edit the policy
+  file for a refusal it cannot cure, and the same refusal would come back.
 - **`ERR_BUSY` vs `ERR_RATE_LIMITED`.** `ERR_BUSY` says the daemon has
   no room and nothing about the client was wrong. `ERR_RATE_LIMITED`
   says the client is going faster than its class allows and the fix is
@@ -1048,10 +1058,12 @@ nothing is replayed, and the next connection starts with a fresh
 named `uictl virtual keyboard`. `BATCH` is here because it spans both
 devices and cannot be specified until §5A and the rest of §5B are.
 
-### 5B.0 Two lists, and only one of them is negotiable
+### 5B.0 Three gates, and only the first is not configurable
 
-Every keycode in §5B passes **both**. §5A's opcodes pass neither — the
-pointer is not governed by either list (§5A.0).
+Every keycode a §5B request would press passes **all three**, in this
+order: the static deny-list, the user's allowlist, and the client's key
+profile (§5B.0.1). §5A's opcodes pass none of them — the pointer is not
+governed by any (§5A.0).
 
 **The deny-list** is static, compiled into the daemon's platform layer,
 and **configuration cannot unlock it**. It refuses with
@@ -1101,6 +1113,103 @@ to edit a config file that cannot help them is worse than saying no.
 If a policy file names a deny-listed code, the deny-list wins and
 startup warns that the entry is dead.
 
+### 5B.0.1 Key profiles — per client, and only ever narrowing
+
+The allowlist is one list for the whole user, so it cannot say "this
+client may type letters and nothing else" without saying it about every
+client. A **key profile** is the per-client half: a second set of keycodes
+a key must also be in. It refuses with `ERR_KEY_NOT_IN_PROFILE` (20).
+
+A client's profile is named by `keys=NAME` on its line in
+`~/.config/uictl/clients` (§3.5), derived at `HELLO` from that registry and
+never from anything in a frame, and fixed for the life of the connection.
+
+**The default is `none`: no keys at all.** A client with no `keys=` gets
+it, and so does every unregistered client. A registered client must be
+told what it may press before it can press anything. This is the same
+default-deny the allowlist takes, applied one level down; it is a
+deliberate break from daemons before M11, where the allowlist was the only
+gate and a client could press whatever the user had listed.
+
+**A profile can only narrow.** The allowlist is checked first, so listing a
+key in a profile that the allowlist refuses changes nothing: that key is
+`ERR_KEY_NOT_ALLOWED`, from every client. Adding a client can never widen
+what the user already decided. For the same reason the order of refusal is
+fixed — `ERR_KEY_DENYLISTED`, then `ERR_KEY_NOT_ALLOWED`, then
+`ERR_KEY_NOT_IN_PROFILE` — and a key refused by two of them reports the
+first.
+
+**Built-in presets.** These names are reserved; a file of the same name in
+`policy.d/` is ignored, so a preset cannot be redefined out from under the
+clients that use it.
+
+| name | allows |
+|---|---|
+| `none` | nothing |
+| `text` | `letters`, `digits`, `punct`, `space`, `shift` |
+| `text+nav` | `text`, plus `nav`, `edit`, `numpad` |
+| `no-fkeys` | every key except `fkeys` and `media` |
+| `no-system` | every key except `ctrl`, `alt`, `meta`, `fkeys`, `system` |
+| `full` | every key (the allowlist and deny-list still apply) |
+
+**Key groups** are fixed sets of keycodes, named for what the key *is*. A
+keycode belongs to at most one group, so subtracting a group removes
+exactly what its name says. Keys in no group (the destructive keys the
+deny-list owns, and the pointer buttons) are neither added nor removed by
+naming a group.
+
+| group | keys |
+|---|---|
+| `letters` | A–Z |
+| `digits` | the top-row digits 0–9 |
+| `punct` | minus, equals, both brackets, semicolon, apostrophe, grave, backslash, comma, period, slash, and the extra ISO key (twelve in all) |
+| `space` | Space, Enter, Tab, Backspace |
+| `shift` | left and right Shift |
+| `edit` | Insert, Delete, Home, End, Page Up, Page Down |
+| `nav` | the four arrow keys |
+| `numpad` | the keypad, including its Enter and Num Lock |
+| `ctrl` `alt` `meta` | the left and right modifier of that name |
+| `fkeys` | F1–F24 |
+| `media` | volume, mute, play/pause, track, stop, record, mic mute |
+| `system` | Esc, Caps Lock, Scroll Lock, Pause, Compose, Menu, SysRq |
+
+**Custom profiles** are files in `~/.config/uictl/policy.d/NAME`. A name is
+1–31 characters of `[A-Za-z0-9._-]` and does not start with a dot (it
+reaches the audit log and a file path). Lines, with `#` comments:
+
+```
+include text            # start from a built-in preset (presets only)
++letters  +57  +30-50   # add a group, a keycode, or a lo-hi range
+-ctrl                   # remove one
+```
+
+The result is *(includes and additions) minus removals*, **whatever the
+order of the lines**: a removal always wins, so it cannot be undone by an
+addition further down a file someone is editing in a hurry.
+
+**Any bad line rejects the whole profile**, and an entry that names a
+rejected, missing or malformed profile is dropped from the registry with a
+message on stderr — the same all-or-nothing the registry applies to its own
+tokens. This is the opposite of the allowlist file, which skips a bad line
+and continues, and the difference is the direction of the failure: a
+skipped allowlist line can only *narrow* what is allowed, while a skipped
+`-ctrl` would silently *widen* a profile. A dropped entry leaves the client
+unregistered, and unregistered means `none`: it fails closed.
+
+A profile file must be a regular file owned by the caller with no group or
+world bits, like the policy file, and all profiles load once at startup.
+
+**What a profile does not govern.** The pointer opcodes (§5A.0). A
+standalone `KEY_UP`, which is never refused for a policy reason (§6.3).
+`KEY_UP` *items inside a `BATCH`* are checked exactly as the allowlist
+checks them; that cannot strand a key, because a profile is fixed for the
+life of the connection, so whatever the connection holds it was allowed to
+press.
+
+A client is not told its profile on the wire; it learns what it may press
+by being refused. The audit line for a refusal and for `HELLO` names the
+profile, and `SIGUSR1` shows each connection's.
+
 ### 5B.1 `KEY_TAP` — press and release, one frame
 
 ```c
@@ -1117,8 +1226,8 @@ Numeric keycodes only. A symbolic `KEY_A` table belongs in the client;
 keeping the wire numeric is honest about what it carries.
 
 Results: `OK`, `ERR_PAYLOAD_INVALID`, `ERR_KEY_DENYLISTED`,
-`ERR_KEY_NOT_ALLOWED`, `ERR_RATE_LIMITED`, `ERR_CONFIRM_*`,
-`ERR_INTERNAL`.
+`ERR_KEY_NOT_ALLOWED`, `ERR_KEY_NOT_IN_PROFILE`, `ERR_RATE_LIMITED`,
+`ERR_CONFIRM_*`, `ERR_INTERNAL`.
 
 A tap leaves nothing held, so §6 does not apply to it.
 
@@ -1171,7 +1280,7 @@ up A` would satisfy.
 #### Two passes, and the order of the errors is deliberate
 
 Pass 1 validates **structure and balance** for every item. Pass 2
-applies **policy** — deny-list, then allowlist — to every item. Only
+applies **policy** — deny-list, allowlist, then profile — to every item. Only
 then is anything written.
 
 Structure before policy, so that an unbalanced request that *also* names
@@ -1191,8 +1300,8 @@ A 16-key combo is sixteen keystrokes; pricing it as one would make this
 opcode a way around the limit.
 
 Results: `OK`, `ERR_PAYLOAD_INVALID`, `ERR_KEY_DENYLISTED`,
-`ERR_KEY_NOT_ALLOWED`, `ERR_RATE_LIMITED`, `ERR_CONFIRM_*`,
-`ERR_INTERNAL`.
+`ERR_KEY_NOT_ALLOWED`, `ERR_KEY_NOT_IN_PROFILE`, `ERR_RATE_LIMITED`,
+`ERR_CONFIRM_*`, `ERR_INTERNAL`.
 
 ### 5B.3 `KEY_DOWN` / `KEY_UP` — held keys
 
@@ -1208,8 +1317,8 @@ What belongs here is the split in what the two opcodes are allowed to
 refuse.
 
 `KEY_DOWN` runs the **full gate**, identical to `KEY_TAP`'s, plus
-arbitration: range → deny-list → allowlist → already-held → held-by-other
-→ hold cap → write → record.
+arbitration: range → deny-list → allowlist → profile → already-held →
+held-by-other → hold cap → write → record.
 
 `KEY_UP` runs **almost nothing**: size, range, "do you hold it", write.
 No deny-list, no allowlist, no rate limit, **no confirmation** (§6.3).
@@ -1282,7 +1391,7 @@ device — `KEY_SEQUENCE` for keys, or a batch of pointer-only items.
 #### All-or-nothing
 
 Pass 1 validates every item — structure, range, deny-list, allowlist,
-and the §6 hold rules against a *hypothetical* hold set that tracks what
+profile, and the §6 hold rules against a *hypothetical* hold set that tracks what
 the batch would hold. Pass 2 writes. Nothing between them can fail on
 policy grounds.
 

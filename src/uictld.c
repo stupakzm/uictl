@@ -231,6 +231,15 @@ static int class_from_word(const char *word, enum client_class *out) {
 #define MAX_REGISTERED_CLIENTS 16
 #define REGISTRY_MAX_BYTES 4096
 
+/* Per-client key profiles (M11), defined after the key allowlist they sit
+   behind. Index 0 is always the built-in `none` preset, so a zeroed
+   `profile` field - an unregistered client, a reused connection slot, a
+   registry entry with no `keys=` - means "no keys at all". Failing closed
+   by construction, the same way CLASS_UNTRUSTED = 0 does. */
+#define PROFILE_NONE 0u
+static int profile_resolve(const char *name, int line_no, unsigned *index_out);
+static const char *profile_name_of(unsigned index);
+
 /* ---- per-binary peer identity (M9) ----------------------------------
    What the kernel will tell us about the program on the other end of the
    socket, as opposed to what that program says about itself.
@@ -342,6 +351,10 @@ struct client_reg {
      who knows where their binaries live. */
   char exe[UICTL_EXE_MAX];
   int has_exe;
+
+  /* M11. Which keys this client may ask for, on top of the global policy
+     file: an index into profiles[]. Zero is `none`. */
+  unsigned profile;
 };
 
 static struct client_reg registry[MAX_REGISTERED_CLIENTS];
@@ -488,6 +501,30 @@ static void load_client_registry(void) {
         }
         memcpy(entry.exe, v, vlen + 1);
         entry.has_exe = 1;
+      } else if (strncmp(r, "keys=", 5) == 0) {
+        /* keys=PROFILE (M11). A profile can only NARROW the global
+           policy file, never widen it. An entry without this token gets
+           `none`: a registered client that was never told which keys it
+           may use may use none, which is the same default-deny the policy
+           file itself takes.
+
+           Any problem with the profile drops the whole entry, like every
+           other bad token here. The alternative - accepting the entry
+           minus the profile - would leave a client on `none`, which is
+           safe, but a registry that silently does something other than
+           what it says is the thing this loader keeps refusing. */
+        if (entry.profile != PROFILE_NONE) {
+          fprintf(stderr,
+                  "uictld: client registry line %d: keys= given twice — "
+                  "dropping the whole entry\n",
+                  line_no);
+          role_ok = 0;
+          break;
+        }
+        if (profile_resolve(r + 5, line_no, &entry.profile) < 0) {
+          role_ok = 0;
+          break;
+        }
       } else if (strncmp(r, "reconnect=", 10) == 0) {
         /* reconnect=never
            reconnect=backoff
@@ -555,7 +592,7 @@ static void load_client_registry(void) {
       } else {
         fprintf(stderr,
                 "uictld: client registry line %d: unknown role '%s' "
-                "(expected confirm|confirmer|exe=|reconnect=…) — dropping the "
+                "(expected confirm|confirmer|exe=|keys=|reconnect=…) — dropping the "
                 "whole entry\n",
                 line_no, r);
         role_ok = 0;
@@ -577,10 +614,11 @@ static void load_client_registry(void) {
         snprintf(rc, sizeof(rc), " +reconnect=backoff:%ums:unbounded",
                  entry.reconnect_base_ms);
     }
-    fprintf(stderr, "uictld: client '%s' registered as '%s'%s%s%s\n",
+    fprintf(stderr, "uictld: client '%s' registered as '%s'%s%s%s keys=%s\n",
             entry.name, class_name(entry.cl),
             (entry.roles & ROLE_CONFIRM) ? " +confirm" : "",
-            (entry.roles & ROLE_CONFIRMER) ? " +confirmer" : "", rc);
+            (entry.roles & ROLE_CONFIRMER) ? " +confirmer" : "", rc,
+            profile_name_of(entry.profile));
     /* On its own line because it is a path and paths are long. Printed
        at startup rather than only on a denial: an operator who has bound
        a name wants to see, once, that the daemon read the path they
@@ -763,6 +801,464 @@ static void load_key_policy(void) {
           key_allow_count);
 }
 
+/* ---- per-client key profiles (M11) ----------------------------------
+   The allowlist above is one list for the whole user. That cannot say
+   "the dictation tool may type letters and nothing else" without also
+   stopping every other client from typing anything but letters. A profile
+   is the per-client half: a second bitset a key must also be in.
+
+     deny-list      static, platform layer      -> ERR_KEY_DENYLISTED
+     allowlist      per user, policy file       -> ERR_KEY_NOT_ALLOWED
+     profile        per client, clients file    -> ERR_KEY_NOT_IN_PROFILE
+
+   A key must pass all three, in that order. A profile can only NARROW:
+   listing a key in a profile that the allowlist refuses changes nothing,
+   so adding a client can never widen what the user already decided.
+
+   Default `none`. A client with no `keys=` - and every unregistered
+   client - may press no keys. That is a deliberate break from the days
+   when the allowlist was the only gate: a new client now has to be told
+   what it may type before it can type anything.
+
+   Pointer opcodes are not governed by profiles, for the reason they are
+   not governed by the allowlist (WIRE.md 5A.0). Neither is a standalone
+   KEY_UP (6.3): a release is never refused for a policy reason.
+
+   Presets are built from the key groups in the platform layer, so this
+   file never names a key. Custom profiles are files in
+   ~/.config/uictl/policy.d/NAME. Everything is loaded once at startup,
+   like the rest of the policy: a profile that changes mid-session is
+   policy nobody can audit afterwards. */
+#define GROUP_BIT(g) (1u << (g))
+_Static_assert(UINPUT_GROUP__COUNT <= 32,
+               "preset group masks are unsigned; widen them");
+
+#define G_TEXT                                                                 \
+  (GROUP_BIT(UINPUT_GROUP_LETTERS) | GROUP_BIT(UINPUT_GROUP_DIGITS) |          \
+   GROUP_BIT(UINPUT_GROUP_PUNCT) | GROUP_BIT(UINPUT_GROUP_SPACE) |             \
+   GROUP_BIT(UINPUT_GROUP_SHIFT))
+#define G_MOVEMENT                                                             \
+  (GROUP_BIT(UINPUT_GROUP_NAV) | GROUP_BIT(UINPUT_GROUP_EDIT) |                \
+   GROUP_BIT(UINPUT_GROUP_NUMPAD))
+
+enum preset_kind {
+  PRESET_ONLY,      /* no keys except the listed groups     */
+  PRESET_EVERYTHING /* every key except the listed groups   */
+};
+
+#define PRESET_COUNT 6
+static const struct preset {
+  const char *name;
+  enum preset_kind kind;
+  unsigned groups;
+} presets[PRESET_COUNT] = {
+    /* [0] must stay `none`: PROFILE_NONE is its index. */
+    {"none", PRESET_ONLY, 0},
+    {"text", PRESET_ONLY, G_TEXT},
+    {"text+nav", PRESET_ONLY, G_TEXT | G_MOVEMENT},
+    {"no-fkeys", PRESET_EVERYTHING,
+     GROUP_BIT(UINPUT_GROUP_FKEYS) | GROUP_BIT(UINPUT_GROUP_MEDIA)},
+    {"no-system", PRESET_EVERYTHING,
+     GROUP_BIT(UINPUT_GROUP_CTRL) | GROUP_BIT(UINPUT_GROUP_ALT) |
+         GROUP_BIT(UINPUT_GROUP_META) | GROUP_BIT(UINPUT_GROUP_FKEYS) |
+         GROUP_BIT(UINPUT_GROUP_SYSTEM)},
+    /* "Everything" still sits behind the allowlist and the deny-list. */
+    {"full", PRESET_EVERYTHING, 0},
+};
+
+/* Room for every preset plus one custom profile per registry entry, which
+   is the most the registry can ask for. */
+#define MAX_PROFILES (PRESET_COUNT + MAX_REGISTERED_CLIENTS)
+
+struct key_profile {
+  char name[UICTL_CLIENT_NAME_MAX];
+  unsigned char bits[ALLOW_BITS_BYTES];
+};
+
+static struct key_profile profiles[MAX_PROFILES];
+static unsigned profiles_len;
+
+static void bits_set(unsigned char *bits, unsigned code) {
+  bits[code / 8] |= (unsigned char)(1u << (code % 8));
+}
+
+static void bits_clear(unsigned char *bits, unsigned code) {
+  bits[code / 8] &= (unsigned char)~(1u << (code % 8));
+}
+
+static int bits_has(const unsigned char *bits, unsigned code) {
+  return (bits[code / 8] & (1u << (code % 8))) != 0;
+}
+
+static int code_in_groups(uint16_t code, unsigned mask) {
+  for (int g = 0; g < UINPUT_GROUP__COUNT; g++)
+    if ((mask & GROUP_BIT(g)) &&
+        uinput_key_in_group(code, (enum uinput_key_group)g))
+      return 1;
+  return 0;
+}
+
+static void preset_fill(unsigned char *bits, const struct preset *p) {
+  memset(bits, 0, ALLOW_BITS_BYTES);
+  for (unsigned code = 1; code <= UINPUT_KEY_CODE_MAX; code++) {
+    int in_groups = code_in_groups((uint16_t)code, p->groups);
+    if (p->kind == PRESET_ONLY ? in_groups : !in_groups)
+      bits_set(bits, code);
+  }
+}
+
+static int bits_subset(const unsigned char *a, const unsigned char *b) {
+  for (size_t i = 0; i < ALLOW_BITS_BYTES; i++)
+    if (a[i] & (unsigned char)~b[i])
+      return 0;
+  return 1;
+}
+
+static int bits_equal(const unsigned char *a, const unsigned char *b) {
+  return memcmp(a, b, ALLOW_BITS_BYTES) == 0;
+}
+
+/* Build the presets and prove they relate the way their names promise.
+   Done by set relations rather than by naming keys, since the daemon
+   never learns a key name: if a group were mistyped out of a preset, a
+   subset relation would break where a single spot-check might not.
+   Non-zero refuses startup, like the other selftests. */
+static int profiles_init(void) {
+  int bad = 0;
+  _Static_assert(PRESET_COUNT <= MAX_PROFILES, "profile table too small");
+  for (unsigned i = 0; i < PRESET_COUNT; i++) {
+    size_t len = strlen(presets[i].name);
+    if (len == 0 || len >= sizeof(profiles[i].name)) {
+      fprintf(stderr, "uictld: preset %u has a bad name\n", i);
+      return 1;
+    }
+    memset(&profiles[i], 0, sizeof(profiles[i]));
+    memcpy(profiles[i].name, presets[i].name, len);
+    preset_fill(profiles[i].bits, &presets[i]);
+  }
+  profiles_len = PRESET_COUNT;
+
+  const unsigned char *none = profiles[0].bits, *text = profiles[1].bits,
+                      *textnav = profiles[2].bits, *nofkeys = profiles[3].bits,
+                      *nosys = profiles[4].bits, *full = profiles[5].bits;
+  unsigned char all[ALLOW_BITS_BYTES];
+  memset(all, 0, sizeof(all));
+  for (unsigned code = 1; code <= UINPUT_KEY_CODE_MAX; code++)
+    bits_set(all, code);
+
+  if (strcmp(profiles[PROFILE_NONE].name, "none") != 0) {
+    fprintf(stderr, "uictld: profile selftest: preset 0 is not `none`\n");
+    bad = 1;
+  }
+  unsigned char zero[ALLOW_BITS_BYTES] = {0};
+  if (!bits_equal(none, zero)) {
+    fprintf(stderr, "uictld: profile selftest: `none` allows keys\n");
+    bad = 1;
+  }
+  if (!bits_equal(full, all)) {
+    fprintf(stderr, "uictld: profile selftest: `full` is not every key\n");
+    bad = 1;
+  }
+  /* none < text < text+nav, both inside no-system and no-fkeys, all inside
+     full. Strictness matters: an equal pair would mean a preset that does
+     nothing its name says. */
+  if (!bits_subset(none, text) || bits_equal(none, text) ||
+      !bits_subset(text, textnav) || bits_equal(text, textnav) ||
+      !bits_subset(textnav, nosys) || !bits_subset(textnav, nofkeys) ||
+      !bits_subset(nosys, full) || bits_equal(nosys, full) ||
+      !bits_subset(nofkeys, full) || bits_equal(nofkeys, full)) {
+    fprintf(stderr,
+            "uictld: profile selftest: presets are not nested as their "
+            "names promise\n");
+    bad = 1;
+  }
+
+  /* One line, so an operator (and test_m11_profiles.py) can see how many
+     keys each preset holds. The counts are derived from the group table,
+     so a group edited by accident shows up here as a number that moved. */
+  if (!bad) {
+    fprintf(stderr, "uictld: key profiles:");
+    for (unsigned i = 0; i < PRESET_COUNT; i++) {
+      int n = 0;
+      for (unsigned code = 1; code <= UINPUT_KEY_CODE_MAX; code++)
+        n += bits_has(profiles[i].bits, code);
+      fprintf(stderr, " %s=%d", profiles[i].name, n);
+    }
+    fprintf(stderr, "\n");
+  }
+  return bad;
+}
+
+static const char *profile_name_of(unsigned index) {
+  return index < profiles_len ? profiles[index].name : "none";
+}
+
+/* An out-of-range index - which cannot happen, every writer takes it from
+   profile_resolve() - is refused rather than trusted. */
+static int profile_allows(unsigned index, uint16_t code) {
+  if (index >= profiles_len || code == 0 || code > UINPUT_KEY_CODE_MAX)
+    return 0;
+  return bits_has(profiles[index].bits, code);
+}
+
+static int preset_index(const char *name) {
+  for (unsigned i = 0; i < PRESET_COUNT; i++)
+    if (strcmp(name, presets[i].name) == 0)
+      return (int)i;
+  return -1;
+}
+
+/* One `+X` / `-X` operand: a group name, a keycode, or `lo-hi`. Returns 0
+   and marks `bits`, or -1. */
+static int profile_operand(unsigned char *bits, int set, const char *tok) {
+  enum uinput_key_group g;
+  unsigned lo, hi;
+  if (uinput_group_from_name(tok, &g) == 0) {
+    for (unsigned code = 1; code <= UINPUT_KEY_CODE_MAX; code++)
+      if (uinput_key_in_group((uint16_t)code, g)) {
+        if (set)
+          bits_set(bits, code);
+        else
+          bits_clear(bits, code);
+      }
+    return 0;
+  }
+  if (parse_key_range(tok, &lo, &hi) < 0)
+    return -1;
+  for (unsigned code = lo; code <= hi; code++) {
+    if (set)
+      bits_set(bits, code);
+    else
+      bits_clear(bits, code);
+  }
+  return 0;
+}
+
+/* Load ~/.config/uictl/policy.d/NAME into profiles[]. Lines:
+
+     # comment
+     include PRESET        start from a built-in preset
+     +letters  +57  +30-50 add a group, a keycode, or a range
+     -ctrl                 remove one
+
+   Result = (includes + additions) - removals, however the lines are
+   ordered. Removals always win, so a `-ctrl` cannot be undone by a `+ctrl`
+   further down a file somebody is editing in a hurry.
+
+   ANY bad line rejects the whole profile. The allowlist loader skips a bad
+   line and carries on, which is safe there because a skipped line can only
+   narrow what is allowed. Here a skipped `-ctrl` would silently WIDEN a
+   profile, so the safe direction is the opposite one: no profile at all,
+   and every client that named it is dropped from the registry. Same
+   all-or-nothing the registry already applies to its own tokens. */
+static int profile_load_file(const char *name, int line_no) {
+  const char *home = getenv("HOME");
+  char path[256];
+  if (!home) {
+    fprintf(stderr, "uictld: client registry line %d: keys=%s needs HOME\n",
+            line_no, name);
+    return -1;
+  }
+  int n = snprintf(path, sizeof(path), "%s/.config/uictl/policy.d/%s", home,
+                   name);
+  if (n < 0 || (size_t)n >= sizeof(path)) {
+    fprintf(stderr, "uictld: client registry line %d: profile path too long\n",
+            line_no);
+    return -1;
+  }
+
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    fprintf(stderr,
+            "uictld: client registry line %d: no profile `%s` (not a preset, "
+            "and %s: %s) — dropping the whole entry\n",
+            line_no, name, path, strerror(errno));
+    return -1;
+  }
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
+      (st.st_mode & 0077)) {
+    fprintf(stderr,
+            "uictld: %s must be a regular file owned by this uid with no "
+            "group/world bits — dropping the entry that names it\n",
+            path);
+    close(fd);
+    return -1;
+  }
+  char buf[REGISTRY_MAX_BYTES + 1];
+  ssize_t got = read_full(fd, buf, REGISTRY_MAX_BYTES);
+  close(fd);
+  if (got < 0) {
+    perror("uictld: read profile");
+    return -1;
+  }
+  if (got == REGISTRY_MAX_BYTES) {
+    fprintf(stderr, "uictld: profile %s is %d bytes or more — too large, "
+                    "refusing it\n",
+            path, REGISTRY_MAX_BYTES);
+    return -1;
+  }
+  buf[got] = '\0';
+
+  unsigned char adds[ALLOW_BITS_BYTES] = {0}, removes[ALLOW_BITS_BYTES] = {0};
+  int line = 0, bad = 0;
+  for (char *p = buf; *p;) {
+    char *text = p;
+    char *eol = strchr(p, '\n');
+    if (eol) {
+      *eol = '\0';
+      p = eol + 1;
+    } else {
+      p += strlen(p);
+    }
+    line++;
+    char *hash = strchr(text, '#');
+    if (hash)
+      *hash = '\0';
+
+    char *save = NULL;
+    for (const char *tok = strtok_r(text, " \t\r", &save); tok;
+         tok = strtok_r(NULL, " \t\r", &save)) {
+      if (strcmp(tok, "include") == 0) {
+        const char *what = strtok_r(NULL, " \t\r", &save);
+        int pi = what ? preset_index(what) : -1;
+        if (pi < 0) {
+          fprintf(stderr,
+                  "uictld: profile %s line %d: `include` needs a built-in "
+                  "preset name\n",
+                  name, line);
+          bad = 1;
+          continue;
+        }
+        for (size_t i = 0; i < ALLOW_BITS_BYTES; i++)
+          adds[i] |= profiles[pi].bits[i];
+      } else if ((tok[0] == '+' || tok[0] == '-') && tok[1] != '\0') {
+        if (profile_operand(tok[0] == '+' ? adds : removes, 1, tok + 1) < 0) {
+          fprintf(stderr,
+                  "uictld: profile %s line %d: `%s` is not a group name, a "
+                  "keycode or a lo-hi range within 1..%d\n",
+                  name, line, tok, UINPUT_KEY_CODE_MAX);
+          bad = 1;
+        }
+      } else {
+        fprintf(stderr,
+                "uictld: profile %s line %d: expected `include PRESET`, "
+                "`+WHAT` or `-WHAT`, got `%s`\n",
+                name, line, tok);
+        bad = 1;
+      }
+    }
+  }
+  if (bad) {
+    fprintf(stderr, "uictld: profile `%s` rejected — dropping the entry that "
+                    "names it\n",
+            name);
+    return -1;
+  }
+
+  struct key_profile *kp = &profiles[profiles_len];
+  memset(kp, 0, sizeof(*kp));
+  memcpy(kp->name, name, strlen(name));
+  for (size_t i = 0; i < ALLOW_BITS_BYTES; i++)
+    kp->bits[i] = (unsigned char)(adds[i] & (unsigned char)~removes[i]);
+  int count = 0;
+  for (unsigned code = 1; code <= UINPUT_KEY_CODE_MAX; code++)
+    count += bits_has(kp->bits, code);
+  profiles_len++;
+  fprintf(stderr, "uictld: profile `%s`: %d keycode(s) (before the policy "
+                  "file narrows it)\n",
+          name, count);
+  return 0;
+}
+
+/* The one place key policy is decided. "Which keys can reach the device"
+   is answered by reading this function and nothing else, which is the
+   property the original single call site had and four copies of the same
+   three checks would not.
+
+   Order matters for the message, and it is the order the layers were
+   built in: the deny-list first, so a destructive key reports the
+   specific reason it is forbidden rather than the generic "not allowed";
+   then the user's allowlist; then this client's profile. A key missing
+   from both the allowlist and the profile reports the allowlist, which is
+   the broader of the two - widening the profile first could not have
+   helped.
+
+   `item` is the position inside a BATCH, or -1; it only changes the audit
+   text ("item 2 code=..."), which several suites match on. `args` is the
+   audit line's argument field. Returns OK or the wire result code. */
+static uint16_t key_policy(unsigned profile, uint16_t code, int item,
+                           char *args, size_t args_len) {
+  char where[24] = "";
+  if (item >= 0)
+    snprintf(where, sizeof(where), "item %d ", item);
+
+  const char *why = NULL;
+  if (uinput_keycode_denied(code, &why)) {
+    snprintf(args, args_len, "%scode=%u denied (%s)", where, code, why);
+    return ERR_KEY_DENYLISTED;
+  }
+  if (!key_allowed(code)) {
+    snprintf(args, args_len, "%scode=%u not in allowlist", where, code);
+    return ERR_KEY_NOT_ALLOWED;
+  }
+  if (!profile_allows(profile, code)) {
+    snprintf(args, args_len, "%scode=%u not in profile '%s'", where, code,
+             profile_name_of(profile));
+    return ERR_KEY_NOT_IN_PROFILE;
+  }
+  return OK;
+}
+
+/* Turn the NAME of a `keys=NAME` token into an index into profiles[]:
+   a preset, or a custom profile loaded on first use and then shared by
+   every entry that names it. Returns -1 after printing why. */
+static int profile_resolve(const char *name, int line_no, unsigned *index_out) {
+  char padded[UICTL_CLIENT_NAME_MAX];
+  size_t len = strlen(name);
+  if (len == 0 || len >= sizeof(padded)) {
+    fprintf(stderr,
+            "uictld: client registry line %d: keys= needs a profile name of "
+            "1..%d characters — dropping the whole entry\n",
+            line_no, UICTL_CLIENT_NAME_MAX - 1);
+    return -1;
+  }
+
+  int pi = preset_index(name);
+  if (pi >= 0) {
+    *index_out = (unsigned)pi;
+    return 0;
+  }
+  for (unsigned i = PRESET_COUNT; i < profiles_len; i++)
+    if (strcmp(profiles[i].name, name) == 0) {
+      *index_out = i;
+      return 0;
+    }
+
+  /* A custom name ends up in an audit line and in a file path, so it gets
+     the same character set a client name does, plus no leading dot: `.`
+     and `..` would otherwise name directories. */
+  memset(padded, 0, sizeof(padded));
+  memcpy(padded, name, len);
+  if (name[0] == '.' || !uictl_client_name_valid(padded)) {
+    fprintf(stderr,
+            "uictld: client registry line %d: `%s` is neither a preset "
+            "(none|text|text+nav|no-fkeys|no-system|full) nor a valid "
+            "profile name — dropping the whole entry\n",
+            line_no, name);
+    return -1;
+  }
+  if (profiles_len >= MAX_PROFILES) {
+    fprintf(stderr, "uictld: client registry line %d: too many profiles\n",
+            line_no);
+    return -1;
+  }
+  if (profile_load_file(name, line_no) < 0)
+    return -1;
+  *index_out = profiles_len - 1;
+  return 0;
+}
+
 /* Unregistered name -> the floor. Default-deny, same posture M4's
    keyboard allowlist takes. */
 static enum client_class class_for_name(const char *name) {
@@ -783,6 +1279,16 @@ static const struct client_reg *reg_for_name(const char *name) {
     if (strcmp(registry[i].name, name) == 0)
       return &registry[i];
   return NULL;
+}
+
+/* Which key profile a name gets. An unregistered name gets `none`, the
+   same fail-closed floor class_for_name() gives: the direction the default
+   points is what matters, and it points at no keys. */
+static unsigned profile_for_name(const char *name) {
+  for (int i = 0; i < registry_len; i++)
+    if (strcmp(registry[i].name, name) == 0)
+      return registry[i].profile;
+  return PROFILE_NONE;
 }
 
 /* Roles are opt-in per registry entry, so an unregistered client gets
@@ -1025,6 +1531,9 @@ struct conn {
      the local registry lists. M4's rate limiter reads this; it must
      never read source_tag. */
   enum client_class cl;
+  /* Derived at HELLO from the registry, exactly like `cl`, and starting at
+     the floor (`none`) for the same reason. M11. */
+  unsigned profile;
 
   /* Operator introspection only (M3.7 task 4 / SIGUSR1). Deliberately
      not policy inputs: a rate limit keyed on frames_served would be a
@@ -1251,6 +1760,7 @@ static struct conn *conn_alloc(int fd, const struct ucred *cred) {
        anything at all — identity that starts permissive and gets
        narrowed later is how a race becomes a privilege. */
     c->cl = CLASS_UNTRUSTED;
+    c->profile = PROFILE_NONE;
     /* Not just [0] = '\0': the whole array is compared and printed, and
        a reused slot must not carry a previous peer's name in its tail. */
     memset(c->client_name, 0, sizeof(c->client_name));
@@ -2405,11 +2915,12 @@ static int conn_version_ok(const struct conn *c, uint16_t version,
 static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs *devs,
                               int audit_fd, int resumed) {
   uint16_t result;
-  /* 128, not 64: a 31-char client name plus the negotiated version, the
-     range it asked for and its class does not fit in 64, and snprintf
-     would truncate the *class* — the policy-relevant half — off the end
-     of the one record that is supposed to explain a decision. */
-  char args[128];
+  /* 192: a 31-char client name, the negotiated version, the range it asked
+     for, its class and (M11) the name of its key profile must all fit, or
+     snprintf truncates the policy-relevant tail off the end of the one
+     record that is supposed to explain a decision. It was 64, then 128; the
+     worst HELLO line is now about 125 bytes. */
+  char args[192];
   args[0] = '\0';
 
   /* Most opcodes are commands and answer with a bare result. An opcode
@@ -2696,6 +3207,7 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
     c->proto_selected = hi;
     memcpy(c->client_name, hello.client_name, sizeof(c->client_name));
     c->cl = class_for_name(c->client_name);
+    c->profile = profile_for_name(c->client_name);
     c->roles = roles_for_name(c->client_name);
     c->hello_seen = 1;
 
@@ -2720,9 +3232,9 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
     /* Both halves: the range the client asked for is its *intent*, the
        selected version and derived class are the daemon's *decision*.
        Security rule 5 wants the first; a policy audit needs the second. */
-    snprintf(args, sizeof(args), "name=%s proto=%u asked=%u-%u class=%s",
+    snprintf(args, sizeof(args), "name=%s proto=%u asked=%u-%u class=%s keys=%s",
              c->client_name, c->proto_selected, c->proto_min, c->proto_max,
-             class_name(c->cl));
+             class_name(c->cl), profile_name_of(c->profile));
     result = OK;
     break;
   }
@@ -2755,34 +3267,15 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
       break;
     }
 
-    /* Policy, checked while the handler is still a stub (M4 step 6).
-       This is the ordering the whole milestone is built around: the
-       deny-list exists before any build can turn a socket into a
-       keystroke, so there is no window — not even one commit wide — in
-       which arbitrary keys are reachable.
-
-       ERR_DENIED_BY_POLICY, not ERR_PAYLOAD_INVALID: the request was
-       well-formed and the answer is "you may not". A client can tell
-       "fix your encoder" from "that key is off limits", and the audit
-       log records which of the two happened. */
-    const char *why = NULL;
-    if (uinput_keycode_denied(key.keycode, &why)) {
-      snprintf(args, sizeof(args), "code=%u denied (%s)", key.keycode, why);
-      result = ERR_KEY_DENYLISTED;
+    /* Policy, in one call: deny-list, allowlist, then this client's
+       profile. See key_policy() for the order and why. The request was
+       well-formed and the answer is "you may not", so these are policy
+       results and never ERR_PAYLOAD_INVALID: a client can tell "fix your
+       encoder" from "that key is off limits", and the audit log records
+       which of the two happened. */
+    result = key_policy(c->profile, key.keycode, -1, args, sizeof(args));
+    if (result != OK)
       break;
-    }
-
-    /* Default-deny (M4 step 8). Checked after the deny-list so that a
-       destructive key reports the specific reason it is forbidden
-       rather than the generic "not allowed" — the audit line should say
-       *why*, and "power" is more use than "absent from a config file".
-       Both answer ERR_DENIED_BY_POLICY: to the client they are the same
-       kind of no. */
-    if (!key_allowed(key.keycode)) {
-      snprintf(args, sizeof(args), "code=%u not in allowlist", key.keycode);
-      result = ERR_KEY_NOT_ALLOWED;
-      break;
-    }
 
     /* M4 step 7: the injection, and note where it sits — *after* the
        size check, the range check, the deny-list and the allowlist, and
@@ -2800,8 +3293,9 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
     break;
   }
   case OP_KEY_DOWN: {
-    /* Same gate as KEY_TAP — size, range, deny-list, allowlist — and
-       then the part that is new in M4.5: arbitration. The order is not
+    /* Same gate as KEY_TAP — size, range, then key_policy() (deny-list,
+       allowlist, profile) — and then the part that is new in M4.5:
+       arbitration. The order is not
        arbitrary. Policy first, so a destructive key is refused for being
        destructive rather than for being busy; ownership last, because it
        is the only check whose answer depends on other clients and can
@@ -2818,17 +3312,9 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
       result = ERR_PAYLOAD_INVALID;
       break;
     }
-    const char *why = NULL;
-    if (uinput_keycode_denied(key.keycode, &why)) {
-      snprintf(args, sizeof(args), "code=%u denied (%s)", key.keycode, why);
-      result = ERR_KEY_DENYLISTED;
+    result = key_policy(c->profile, key.keycode, -1, args, sizeof(args));
+    if (result != OK)
       break;
-    }
-    if (!key_allowed(key.keycode)) {
-      snprintf(args, sizeof(args), "code=%u not in allowlist", key.keycode);
-      result = ERR_KEY_NOT_ALLOWED;
-      break;
-    }
 
     /* Arbitration, three questions in the order that gives the most
        specific answer first. */
@@ -3135,19 +3621,13 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
           batch_result = ERR_PAYLOAD_INVALID;
           break;
         }
-        const char *iwhy = NULL;
-        if (uinput_keycode_denied(code, &iwhy)) {
-          snprintf(args, sizeof(args), "item %u code=%u denied (%s)", i, code,
-                   iwhy);
-          batch_result = ERR_KEY_DENYLISTED;
+        /* KEY_UP items go through the same gate as KEY_DOWN, as they
+           always have for the allowlist. That cannot strand a key: a
+           profile is fixed for the life of a connection, so whatever this
+           connection holds it was allowed to press. */
+        batch_result = key_policy(c->profile, code, (int)i, args, sizeof(args));
+        if (batch_result != OK)
           break;
-        }
-        if (!key_allowed(code)) {
-          snprintf(args, sizeof(args), "item %u code=%u not in allowlist", i,
-                   code);
-          batch_result = ERR_KEY_NOT_ALLOWED;
-          break;
-        }
         int held_here = (would_hold[code / 8] & (1u << (code % 8))) != 0;
         if (it->opcode == OP_KEY_DOWN) {
           if (held_here || conn_holder_of(code, c)) {
@@ -3495,17 +3975,9 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
        check-then-write loop would leave a rejected modifier's press
        already delivered, which is the stuck key arriving by the back
        door. */
-    for (uint16_t i = 0; i < hdr.count && seq_result == OK; i++) {
-      const char *seq_why = NULL;
-      if (uinput_keycode_denied(evs[i].code, &seq_why)) {
-        snprintf(args, sizeof(args), "code=%u denied (%s)", evs[i].code,
-                 seq_why);
-        seq_result = ERR_KEY_DENYLISTED;
-      } else if (!key_allowed(evs[i].code)) {
-        snprintf(args, sizeof(args), "code=%u not in allowlist", evs[i].code);
-        seq_result = ERR_KEY_NOT_ALLOWED;
-      }
-    }
+    for (uint16_t i = 0; i < hdr.count && seq_result == OK; i++)
+      seq_result =
+          key_policy(c->profile, evs[i].code, -1, args, sizeof(args));
 
     if (seq_result != OK) {
       result = seq_result;
@@ -3962,10 +4434,11 @@ static void conn_dump_table(void) {
        it has been that way. Reads held=0 everywhere until task 3. */
     fprintf(stderr,
             "  slot=%2d gen=%u fd=%d pid=%d uid=%u name=%s class=%s "
-            "tokens=%u/%u phase=%s(%zu/%zu) reply=%zu/%zu age=%llds "
+            "keys=%s tokens=%u/%u phase=%s(%zu/%zu) reply=%zu/%zu age=%llds "
             "frames=%llu held=%d(%llds)\n",
             i, c->generation, c->fd, (int)c->cred.pid, (unsigned)c->cred.uid,
-            c->hello_seen ? c->client_name : "-", class_name(c->cl), tokens,
+            c->hello_seen ? c->client_name : "-", class_name(c->cl),
+            profile_name_of(c->profile), tokens,
             rate_classes[c->cl].burst, phase,
             c->have, c->want,
             c->out_sent, c->out_len, (long long)(now - c->accepted_at),
@@ -4230,6 +4703,14 @@ int main(void) {
      the failure it produces is a key stuck down on the user's desktop. */
   if (conn_held_selftest() != 0) {
     fprintf(stderr, "uictld: held-state selftest failed, refusing to start\n");
+    return 1;
+  }
+
+  /* Same posture, same reason: the presets are what `keys=` resolves to,
+     and a preset that is not what its name says is a client with the wrong
+     keys. Before any fd exists, nothing to unwind. */
+  if (profiles_init() != 0) {
+    fprintf(stderr, "uictld: profile selftest failed, refusing to start\n");
     return 1;
   }
 

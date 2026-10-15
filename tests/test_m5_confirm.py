@@ -167,9 +167,9 @@ def make_home(prefix):
         f.write("183-194\n")          # F13-F24, unbound on any desktop
     os.chmod(os.path.join(cfg, "policy"), 0o600)
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("agent      untrusted   confirm\n"
+        f.write("agent      untrusted   confirm keys=full\n"
                 "prompter   untrusted   confirmer\n"
-                "plain      interactive\n"
+                "plain      interactive keys=full\n"
                 "uictl-confirm untrusted confirmer\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
     return home

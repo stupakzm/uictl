@@ -61,9 +61,28 @@ systemctl --user enable --now uictld.socket
 
 Enable the **socket**, not the service.
 
-Nothing types anything until you say so: the keycode allowlist at
-`~/.config/uictl/policy` is strict default-deny, so a fresh install
-refuses every key. One keycode or `lo-hi` range per line, mode 0600.
+Nothing types anything until you say so, and there are two files to say
+it in. The keycode allowlist at `~/.config/uictl/policy` is strict
+default-deny, so a fresh install refuses every key; it is one keycode or
+`lo-hi` range per line, mode 0600, and it applies to every client.
+
+Which of those keys a given client may press is its **key profile**, set
+with `keys=` on its line in `~/.config/uictl/clients`:
+
+```
+dictation  standard  keys=text          # letters, digits, punctuation, space, Shift
+muvor      interactive                  # no keys=: pointer only, no keys at all
+macros     standard  keys=no-system     # everything but Ctrl/Alt/Meta/F-keys/Esc...
+```
+
+A client with no `keys=` — and every unregistered client — gets `none`:
+**no keys**. A profile can only narrow the allowlist, never widen it.
+Built-in presets are `none`, `text`, `text+nav`, `no-fkeys`, `no-system`
+and `full`; for anything else, write a profile of your own in
+`~/.config/uictl/policy.d/NAME` (`include text`, `+letters`, `+57`,
+`-ctrl`; a removal always wins). Both files are read once at startup, so
+restart `uictld` after editing them. The pointer is not governed by either.
+WIRE.md §5B.0.1 has the full rules.
 
 ## The protocol is the deliverable
 

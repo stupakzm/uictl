@@ -32,6 +32,7 @@ DEV_NAME = "uictl virtual pointer"
 HDR = "<HHIII"
 OP_PING, OP_MOVE_ABS, OP_HELLO, OP_KEY_TAP, OP_KEY_SEQUENCE = 1, 2, 3, 4, 5
 OK, ERR_KEY_DENYLISTED, ERR_KEY_NOT_ALLOWED = 0, 9, 10
+ERR_KEY_NOT_IN_PROFILE = 20      # M11: no `keys=` for this client is default-deny too
 EV_SYN, EV_KEY, EV_ABS = 0x00, 0x01, 0x03
 SYN_REPORT, ABS_X, ABS_Y = 0, 0x00, 0x01
 KEY_A, KEY_F13, KEY_POWER = 30, 183, 116
@@ -267,7 +268,7 @@ else:
             # which this suite does not own -- the real HOME's policy is the
             # user's. A refusal here is default-deny working, not a bug;
             # test_m4_policy.py owns the allowlist.
-            if acked == ERR_KEY_NOT_ALLOWED and not keys:
+            if acked in (ERR_KEY_NOT_ALLOWED, ERR_KEY_NOT_IN_PROFILE) and not keys:
                 print("NN (allowed-key case skipped: keycode %d is not in "
                       "~/.config/uictl/policy)" % KEY_F13)
             elif acked != OK:

@@ -197,3 +197,59 @@ def grab_all():
             os.close(fd)
         raise
     return fds
+
+
+# ---- finding THIS suite's device nodes, not somebody else's ----------
+# event_node() returns the first node with a given name, which is right
+# when the suite's daemon is the only one on the machine and wrong when it
+# is not: a developer's own uictld exposes devices with the very same
+# names, and grabbing THOSE would cut off the developer's pointer while
+# leaving the suite's devices ungrabbed - its keystrokes and clicks then
+# reach the live session, which is the one thing the grab exists to stop.
+#
+# The suites that start a daemon on the default socket never hit this,
+# because run_all.py refuses to run while any daemon is listening. A suite
+# that starts its daemon on a PRIVATE runtime dir can run beside another
+# one, and for that the honest question is "which nodes appeared after I
+# started mine", answered by diffing.
+
+def all_event_nodes(name):
+    """Every /dev/input/eventN whose device has this name, oldest first."""
+    try:
+        blob = open(DEVICES).read()
+    except OSError:
+        return []
+    found = []
+    for chunk in blob.split("\n\n"):
+        if 'Name="%s"' % name in chunk:
+            m = _re.search(r"Handlers=.*?(event\d+)", chunk)
+            if m:
+                found.append("/dev/input/" + m.group(1))
+    return found
+
+
+def snapshot_nodes():
+    """The uictl nodes that exist right now, to diff against later."""
+    return set(all_event_nodes(POINTER_NAME)) | set(all_event_nodes(KEYBOARD_NAME))
+
+
+def new_nodes(before, timeout=4.0):
+    """(pointer, keyboard) nodes that appeared since `before`, or None.
+
+    Polls, because the kernel registers a uinput device a moment after the
+    daemon opens it. Returns None rather than guessing if either is
+    missing or if more than one new node of a kind shows up - a second
+    daemon starting at the same instant is exactly the ambiguity this
+    function exists to refuse.
+    """
+    import time as _time
+    deadline = _time.monotonic() + timeout
+    while _time.monotonic() < deadline:
+        ptr = [n for n in all_event_nodes(POINTER_NAME) if n not in before]
+        kbd = [n for n in all_event_nodes(KEYBOARD_NAME) if n not in before]
+        if len(ptr) == 1 and len(kbd) == 1:
+            return ptr[0], kbd[0]
+        if len(ptr) > 1 or len(kbd) > 1:
+            return None
+        _time.sleep(0.05)
+    return None

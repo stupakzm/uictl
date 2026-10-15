@@ -217,7 +217,22 @@ enum uictl_result {
   ERR_CONFIRM_UNAVAILABLE,
   ERR_CONFIRM_DENIED,
   ERR_CONFIRM_TIMEOUT,
-  ERR_NOT_CONFIRMER
+  ERR_NOT_CONFIRMER,
+
+  /* M11 — per-client key profiles. The key is on the user's allowlist
+     (or it would have been ERR_KEY_NOT_ALLOWED) but THIS client's profile
+     does not include it.
+
+     Its own code, not ERR_KEY_NOT_ALLOWED, for the reason that pair was
+     split from ERR_KEY_DENYLISTED: the fix differs. A key missing from
+     ~/.config/uictl/policy is cured by editing that file; a key missing
+     from a client's profile is cured by changing that client's `keys=`
+     in ~/.config/uictl/clients (or its policy.d/ file). Telling someone
+     to edit the policy file here would send them to change a file that
+     cannot help, and the refusal would come back unchanged.
+
+     Fixable: one line of local configuration away from working. */
+  ERR_KEY_NOT_IN_PROFILE
 };
 
 /* ---- source_tag: ADVISORY METADATA ONLY (M3.6 task 6) ---------------

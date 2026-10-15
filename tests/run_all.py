@@ -60,6 +60,8 @@ SUITES = [
     ("test_wire87_storm.py",     "own",    "WIRE.md 8.7: the connection-attempt backstop"),
     ("test_wire5a_pointer.py",   "own",    "WIRE.md 5A: every normative claim about the pointer opcodes"),
     ("test_wire5b_keyboard.py",  "own",    "WIRE.md 5B: keyboard opcodes and BATCH, the refusals"),
+    ("test_m11_groups.py",       "own",    "M11: the key-group table is what its names say"),
+    ("test_m11_profiles.py",     "own",    "M11: per-client key profiles, every path, fail-closed config"),
 ]
 
 # M4 step 11 named four cells; M4.5 added three more. Each maps to the
@@ -87,6 +89,8 @@ MATRIX = [
     ("proto.json (M-lib 3)",      "test_mlib_proto_json.py"),
     ("socket activation (M6)",    "test_m6_activation.py"),
     ("idle exit (M6)",            "test_m6_idle.py"),
+    ("key groups (M11)",          "test_m11_groups.py"),
+    ("key profiles (M11)",        "test_m11_profiles.py"),
 ]
 
 

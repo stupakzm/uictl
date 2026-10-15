@@ -368,6 +368,12 @@ int uinput_open(struct uinput_devs *devs, uint32_t *caps_out) {
     fprintf(stderr, "uinput: key deny-list is malformed, refusing to start\n");
     return -1;
   }
+  /* Same posture for the key groups: a malformed group table means a
+     profile that subtracts `fkeys` leaves some function keys in. */
+  if (uinput_key_group_selftest() != 0) {
+    fprintf(stderr, "uinput: key group table is malformed, refusing to start\n");
+    return -1;
+  }
   if (!devs || !caps_out) {
     fprintf(stderr, "uinput: uinput_open() needs somewhere to report the "
                     "devices and caps\n");
@@ -684,6 +690,169 @@ int uinput_keycode_denied(uint16_t code, const char **why_out) {
     }
   }
   return 0;
+}
+
+/* ---- key groups (M11) -----------------------------------------------
+   Ranges again, for the same reason the deny-list uses them: several of
+   these are contiguous blocks, and a range is one line that cannot drift
+   out of step with itself. Kernel keycodes for the letters are NOT
+   contiguous (they follow the physical QWERTY rows), hence three ranges.
+
+   Every entry is a (group, lo, hi) triple. The selftest below proves the
+   table is well formed and that no code is in two groups. */
+static const struct {
+  enum uinput_key_group group;
+  uint16_t lo;
+  uint16_t hi;
+} key_groups[] = {
+    {UINPUT_GROUP_LETTERS, KEY_Q, KEY_P},
+    {UINPUT_GROUP_LETTERS, KEY_A, KEY_L},
+    {UINPUT_GROUP_LETTERS, KEY_Z, KEY_M},
+
+    {UINPUT_GROUP_DIGITS, KEY_1, KEY_0},
+
+    {UINPUT_GROUP_PUNCT, KEY_MINUS, KEY_EQUAL},
+    {UINPUT_GROUP_PUNCT, KEY_LEFTBRACE, KEY_RIGHTBRACE},
+    {UINPUT_GROUP_PUNCT, KEY_SEMICOLON, KEY_GRAVE},
+    {UINPUT_GROUP_PUNCT, KEY_BACKSLASH, KEY_BACKSLASH},
+    {UINPUT_GROUP_PUNCT, KEY_COMMA, KEY_SLASH},
+    {UINPUT_GROUP_PUNCT, KEY_102ND, KEY_102ND}, /* the extra key on ISO boards */
+
+    {UINPUT_GROUP_SPACE, KEY_BACKSPACE, KEY_TAB},
+    {UINPUT_GROUP_SPACE, KEY_ENTER, KEY_ENTER},
+    {UINPUT_GROUP_SPACE, KEY_SPACE, KEY_SPACE},
+
+    {UINPUT_GROUP_SHIFT, KEY_LEFTSHIFT, KEY_LEFTSHIFT},
+    {UINPUT_GROUP_SHIFT, KEY_RIGHTSHIFT, KEY_RIGHTSHIFT},
+
+    {UINPUT_GROUP_EDIT, KEY_HOME, KEY_HOME},
+    {UINPUT_GROUP_EDIT, KEY_PAGEUP, KEY_PAGEUP},
+    {UINPUT_GROUP_EDIT, KEY_END, KEY_END},
+    {UINPUT_GROUP_EDIT, KEY_PAGEDOWN, KEY_DELETE},
+
+    {UINPUT_GROUP_NAV, KEY_UP, KEY_UP},
+    {UINPUT_GROUP_NAV, KEY_LEFT, KEY_RIGHT},
+    {UINPUT_GROUP_NAV, KEY_DOWN, KEY_DOWN},
+
+    {UINPUT_GROUP_NUMPAD, KEY_NUMLOCK, KEY_NUMLOCK},
+    {UINPUT_GROUP_NUMPAD, KEY_KPASTERISK, KEY_KPASTERISK},
+    {UINPUT_GROUP_NUMPAD, KEY_KP7, KEY_KPDOT},
+    {UINPUT_GROUP_NUMPAD, KEY_KPENTER, KEY_KPENTER},
+    {UINPUT_GROUP_NUMPAD, KEY_KPSLASH, KEY_KPSLASH},
+    {UINPUT_GROUP_NUMPAD, KEY_KPEQUAL, KEY_KPEQUAL},
+    {UINPUT_GROUP_NUMPAD, KEY_KPPLUSMINUS, KEY_KPPLUSMINUS},
+    {UINPUT_GROUP_NUMPAD, KEY_KPCOMMA, KEY_KPCOMMA},
+
+    {UINPUT_GROUP_CTRL, KEY_LEFTCTRL, KEY_LEFTCTRL},
+    {UINPUT_GROUP_CTRL, KEY_RIGHTCTRL, KEY_RIGHTCTRL},
+
+    {UINPUT_GROUP_ALT, KEY_LEFTALT, KEY_LEFTALT},
+    {UINPUT_GROUP_ALT, KEY_RIGHTALT, KEY_RIGHTALT},
+
+    {UINPUT_GROUP_META, KEY_LEFTMETA, KEY_RIGHTMETA},
+
+    {UINPUT_GROUP_FKEYS, KEY_F1, KEY_F10},
+    {UINPUT_GROUP_FKEYS, KEY_F11, KEY_F12},
+    {UINPUT_GROUP_FKEYS, KEY_F13, KEY_F24},
+
+    {UINPUT_GROUP_MEDIA, KEY_MUTE, KEY_VOLUMEUP},
+    {UINPUT_GROUP_MEDIA, KEY_NEXTSONG, KEY_STOPCD},
+    {UINPUT_GROUP_MEDIA, KEY_PLAYCD, KEY_PAUSECD},
+    {UINPUT_GROUP_MEDIA, KEY_PLAY, KEY_FASTFORWARD},
+    {UINPUT_GROUP_MEDIA, KEY_MICMUTE, KEY_MICMUTE},
+
+    {UINPUT_GROUP_SYSTEM, KEY_ESC, KEY_ESC},
+    {UINPUT_GROUP_SYSTEM, KEY_CAPSLOCK, KEY_CAPSLOCK},
+    {UINPUT_GROUP_SYSTEM, KEY_SCROLLLOCK, KEY_SCROLLLOCK},
+    {UINPUT_GROUP_SYSTEM, KEY_SYSRQ, KEY_SYSRQ},
+    {UINPUT_GROUP_SYSTEM, KEY_PAUSE, KEY_PAUSE},
+    {UINPUT_GROUP_SYSTEM, KEY_COMPOSE, KEY_COMPOSE},
+    {UINPUT_GROUP_SYSTEM, KEY_MENU, KEY_MENU},
+};
+
+#define KEY_GROUP_COUNT (sizeof(key_groups) / sizeof(key_groups[0]))
+
+/* Indexed by enum uinput_key_group. The _Static_assert is the guard rail:
+   add a group to the enum without naming it here and the build fails
+   instead of the group being unreachable from a config file. */
+static const char *const key_group_names[] = {
+    [UINPUT_GROUP_LETTERS] = "letters", [UINPUT_GROUP_DIGITS] = "digits",
+    [UINPUT_GROUP_PUNCT] = "punct",     [UINPUT_GROUP_SPACE] = "space",
+    [UINPUT_GROUP_SHIFT] = "shift",     [UINPUT_GROUP_EDIT] = "edit",
+    [UINPUT_GROUP_NAV] = "nav",         [UINPUT_GROUP_NUMPAD] = "numpad",
+    [UINPUT_GROUP_CTRL] = "ctrl",       [UINPUT_GROUP_ALT] = "alt",
+    [UINPUT_GROUP_META] = "meta",       [UINPUT_GROUP_FKEYS] = "fkeys",
+    [UINPUT_GROUP_MEDIA] = "media",     [UINPUT_GROUP_SYSTEM] = "system",
+};
+_Static_assert(sizeof(key_group_names) / sizeof(key_group_names[0]) ==
+                   UINPUT_GROUP__COUNT,
+               "a key group was added without a name in key_group_names[]");
+
+const char *uinput_group_name(enum uinput_key_group g) {
+  return (unsigned)g < UINPUT_GROUP__COUNT ? key_group_names[g] : "?";
+}
+
+int uinput_group_from_name(const char *name, enum uinput_key_group *out) {
+  for (int g = 0; g < UINPUT_GROUP__COUNT; g++) {
+    if (strcmp(name, key_group_names[g]) == 0) {
+      *out = (enum uinput_key_group)g;
+      return 0;
+    }
+  }
+  return -1;
+}
+
+int uinput_key_in_group(uint16_t code, enum uinput_key_group g) {
+  for (size_t i = 0; i < KEY_GROUP_COUNT; i++)
+    if (key_groups[i].group == g && code >= key_groups[i].lo &&
+        code <= key_groups[i].hi)
+      return 1;
+  return 0;
+}
+
+int uinput_key_group_selftest(void) {
+  int bad = 0;
+  for (size_t i = 0; i < KEY_GROUP_COUNT; i++) {
+    /* Same two mistakes the deny table checks for, with the same
+       consequence: an inverted range matches nothing, so the entry is
+       silently disarmed and a profile that subtracts the group quietly
+       leaves keys in. */
+    if (key_groups[i].lo > key_groups[i].hi) {
+      fprintf(stderr, "uinput: group entry %zu (%s) inverted (%u > %u)\n", i,
+              uinput_group_name(key_groups[i].group), key_groups[i].lo,
+              key_groups[i].hi);
+      bad = 1;
+    }
+    if (key_groups[i].lo == KEY_RESERVED || key_groups[i].hi > KEY_MAX) {
+      fprintf(stderr, "uinput: group entry %zu (%s) outside 1..%u\n", i,
+              uinput_group_name(key_groups[i].group), (unsigned)KEY_MAX);
+      bad = 1;
+    }
+  }
+  /* Every group must have members, or its name in a config file would
+     silently mean nothing. */
+  for (int g = 0; g < UINPUT_GROUP__COUNT; g++) {
+    int members = 0;
+    for (unsigned code = 1; code <= KEY_MAX; code++)
+      members += uinput_key_in_group((uint16_t)code,
+                                     (enum uinput_key_group)g);
+    if (members == 0) {
+      fprintf(stderr, "uinput: group '%s' is empty\n", key_group_names[g]);
+      bad = 1;
+    }
+  }
+  /* At most one group per code. This is what lets `-fkeys` mean exactly
+     "the function keys" with no surprise side effects. */
+  for (unsigned code = 1; code <= KEY_MAX; code++) {
+    int in = 0;
+    for (int g = 0; g < UINPUT_GROUP__COUNT; g++)
+      in += uinput_key_in_group((uint16_t)code, (enum uinput_key_group)g);
+    if (in > 1) {
+      fprintf(stderr, "uinput: keycode %u is in %d groups\n", code, in);
+      bad = 1;
+    }
+  }
+  return bad;
 }
 
 int uinput_key_seq(int fd, const struct uinput_key_event *evs, size_t n) {

@@ -32,3 +32,4 @@ leak-*
 timeout-*
 oom-*
 /stage/
+groups-check

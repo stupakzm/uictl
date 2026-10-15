@@ -134,6 +134,12 @@ try:
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("29\n183-185\n")
     os.chmod(os.path.join(cfg, "policy"), 0o600)
+    # A client with no `keys=` may press no keys (M11), so this suite's
+    # client is named and given every key: the allowlist above is what is
+    # under test here, not the profile.
+    with open(os.path.join(cfg, "clients"), "w") as f:
+        f.write("release untrusted keys=full\n")
+    os.chmod(os.path.join(cfg, "clients"), 0o600)
 
     shutil.copytree("src", os.path.join(tmp, "src"))
     src = os.path.join(tmp, "src", "uictld.c")
@@ -316,6 +322,10 @@ try:
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("183-185\n")
     os.chmod(os.path.join(cfg, "policy"), 0o600)
+    # No `keys=` means no keys (M11); this suite's client needs them.
+    with open(os.path.join(cfg, "clients"), "w") as f:
+        f.write("release untrusted keys=full\n")
+    os.chmod(os.path.join(cfg, "clients"), 0o600)
 
     real = subprocess.Popen(["./uictld"], env=dict(os.environ, HOME=home2),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,

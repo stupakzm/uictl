@@ -138,7 +138,8 @@ enum uictl_wire_result {
   UICTL_RES_CONFIRM_UNAVAILABLE = 16,
   UICTL_RES_CONFIRM_DENIED = 17,
   UICTL_RES_CONFIRM_TIMEOUT = 18,
-  UICTL_RES_NOT_CONFIRMER = 19
+  UICTL_RES_NOT_CONFIRMER = 19,
+  UICTL_RES_KEY_NOT_IN_PROFILE = 20
 };
 
 /* uictl_device_caps() bits. These describe the DEVICE; uictl_has_op()

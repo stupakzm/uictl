@@ -147,7 +147,7 @@ home = tempfile.mkdtemp(prefix="uictl-rate-")
 d = None
 try:
     d = start_daemon(home, registry="fastclient   interactive\n"
-                                    "stranger     untrusted\n")
+                                    "stranger     untrusted keys=full\n")
     if d.poll() is not None:
         print("SKIP: daemon would not start:", d.stderr.read())
         sys.exit(0)

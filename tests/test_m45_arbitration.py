@@ -157,7 +157,10 @@ def make_home(prefix):
     # interactive (50/s), so arbitration cases are not fighting the
     # rate limiter. BC uses a separate process with an unlisted name.
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("arbit interactive\n")
+        f.write("arbit interactive keys=full\n"
+                # unlisted-in-spirit: stays at the untrusted rate, which is
+                # the point of BC; keys=full only so it may press keys.
+                "arbit2 untrusted keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
     return home
 

@@ -92,7 +92,7 @@ def start(home, policy=None, mode=0o600):
     # (5/s for an unregistered client) does not turn its bursts of taps
     # into ERR_RATE_LIMITED. The allowlist is what this suite tests.
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("policy   interactive\n")
+        f.write("policy   interactive keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
 
     path = os.path.join(cfg, "policy")

@@ -269,7 +269,8 @@
     {"name": "ERR_CONFIRM_UNAVAILABLE", "value": 16, "class": "fixable", "hint": "no confirmer is connected; run uictl-confirm"},
     {"name": "ERR_CONFIRM_DENIED", "value": 17, "class": "terminal", "hint": "a person refused this request"},
     {"name": "ERR_CONFIRM_TIMEOUT", "value": 18, "class": "retryable", "hint": "nobody answered; assume the user is away from the keyboard"},
-    {"name": "ERR_NOT_CONFIRMER", "value": 19, "class": "terminal", "hint": ""}
+    {"name": "ERR_NOT_CONFIRMER", "value": 19, "class": "terminal", "hint": ""},
+    {"name": "ERR_KEY_NOT_IN_PROFILE", "value": 20, "class": "fixable", "hint": "this client's key profile excludes the keycode: change keys= on its line in ~/.config/uictl/clients, then restart uictld"}
   ],
   "device_caps": [
     {"name": "POINTER_ABS", "bit": 1},

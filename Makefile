@@ -223,12 +223,17 @@ analyze:
 # than typed, so a field that moves in the header moves in the document.
 # Not part of `all`: it is a documentation tool, not a shipped binary,
 # and tests/test_wire9_vectors.py builds it itself.
+# M11: the key-group table, checked against the kernel's key names. Links
+# the platform file only - no daemon, no device.
+groups-check: tests/groups_check.c src/platform/uinput.c $(UICTLD_HDRS)
+	$(CC) $(CFLAGS) -Isrc tests/groups_check.c src/platform/uinput.c -o $@ $(LDFLAGS)
+
 gen-vectors: tests/gen_vectors.c src/proto.h
 	@$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) && ./$@ && rm -f $@
 
-.PHONY: all clean lib gen-vectors install uninstall \
+.PHONY: all clean lib gen-vectors groups-check install uninstall \
 	 install-user uninstall-user fuzz fuzz-corpus analyze
 clean:
-	rm -f uictl uictld uictl-confirm gen-vectors \
+	rm -f uictl uictld uictl-confirm gen-vectors groups-check \
 	  libuictl.a libuictl.so src/lib/libuictl.o lib-smoke \
 	  gen-proto-json gen-vectors-json fuzz-frame fuzz-frame-repro

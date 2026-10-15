@@ -56,6 +56,7 @@ SAME(UICTL_RES_CONFIRM_UNAVAILABLE, ERR_CONFIRM_UNAVAILABLE);
 SAME(UICTL_RES_CONFIRM_DENIED, ERR_CONFIRM_DENIED);
 SAME(UICTL_RES_CONFIRM_TIMEOUT, ERR_CONFIRM_TIMEOUT);
 SAME(UICTL_RES_NOT_CONFIRMER, ERR_NOT_CONFIRMER);
+SAME(UICTL_RES_KEY_NOT_IN_PROFILE, ERR_KEY_NOT_IN_PROFILE);
 SAME(UICTL_CAP_POINTER_ABS, CAP_POINTER_ABS);
 SAME(UICTL_CAP_KEYBOARD, CAP_KEYBOARD);
 SAME(UICTL_CAP_POINTER_REL, CAP_POINTER_REL);
@@ -741,6 +742,7 @@ const char *uictl_result_name(uint16_t result) {
   case ERR_CONFIRM_DENIED: return "ERR_CONFIRM_DENIED";
   case ERR_CONFIRM_TIMEOUT: return "ERR_CONFIRM_TIMEOUT";
   case ERR_NOT_CONFIRMER: return "ERR_NOT_CONFIRMER";
+  case ERR_KEY_NOT_IN_PROFILE: return "ERR_KEY_NOT_IN_PROFILE";
   default: return "unknown result";
   }
 }
@@ -757,6 +759,7 @@ enum uictl_class uictl_result_class(uint16_t result) {
   case ERR_CONFIRM_TIMEOUT:
     return UICTL_CLASS_RETRYABLE;
   case ERR_KEY_NOT_ALLOWED:
+  case ERR_KEY_NOT_IN_PROFILE:
   case ERR_CONFIRM_UNAVAILABLE:
     return UICTL_CLASS_FIXABLE;
   case ERR_KEY_ALREADY_HELD:
@@ -777,6 +780,9 @@ const char *uictl_result_hint(uint16_t result) {
   switch (result) {
   case ERR_KEY_NOT_ALLOWED:
     return "add the keycode to ~/.config/uictl/policy and restart uictld";
+  case ERR_KEY_NOT_IN_PROFILE:
+    return "this client's key profile excludes the keycode: change keys= on "
+           "its line in ~/.config/uictl/clients, then restart uictld";
   case ERR_KEY_DENYLISTED:
     return "this key is refused by the daemon and no configuration "
            "changes that";

@@ -157,7 +157,7 @@ with open(os.path.join(cfg, "policy"), "w") as f:
     f.write(uictl_expect.SAFE_POLICY + "%d\n" % KEY_POWER)
 os.chmod(os.path.join(cfg, "policy"), 0o600)
 with open(os.path.join(cfg, "clients"), "w") as f:
-    f.write("wire5b interactive\n")
+    f.write("wire5b interactive keys=full\n")
 os.chmod(os.path.join(cfg, "clients"), 0o600)
 
 d = None

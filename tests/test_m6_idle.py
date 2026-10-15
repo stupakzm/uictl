@@ -114,7 +114,7 @@ def make_home():
         f.write(uictl_expect.SAFE_POLICY)
     os.chmod(os.path.join(cfg, "policy"), 0o600)
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("idle interactive\n")
+        f.write("idle interactive keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
     return home
 

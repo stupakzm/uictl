@@ -268,6 +268,7 @@ static const struct {
     {"ERR_CONFIRM_DENIED", UICTL_RES_CONFIRM_DENIED},
     {"ERR_CONFIRM_TIMEOUT", UICTL_RES_CONFIRM_TIMEOUT},
     {"ERR_NOT_CONFIRMER", UICTL_RES_NOT_CONFIRMER},
+    {"ERR_KEY_NOT_IN_PROFILE", UICTL_RES_KEY_NOT_IN_PROFILE},
 };
 
 /* The class NAMES are the only thing here that is not taken from the
