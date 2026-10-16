@@ -138,7 +138,9 @@ try:
     # client is named and given every key: the allowlist above is what is
     # under test here, not the profile.
     with open(os.path.join(cfg, "clients"), "w") as f:
-        f.write("release untrusted keys=full\n")
+        f.write("release untrusted keys=full\n"
+                "holder untrusted keys=full\n"
+                "holder2 untrusted keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
 
     shutil.copytree("src", os.path.join(tmp, "src"))

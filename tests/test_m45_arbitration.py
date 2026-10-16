@@ -160,7 +160,8 @@ def make_home(prefix):
         f.write("arbit interactive keys=full\n"
                 # unlisted-in-spirit: stays at the untrusted rate, which is
                 # the point of BC; keys=full only so it may press keys.
-                "arbit2 untrusted keys=full\n")
+                "arbit2 untrusted keys=full\n"
+                "flooder untrusted keys=full\n")
     os.chmod(os.path.join(cfg, "clients"), 0o600)
     return home
 
