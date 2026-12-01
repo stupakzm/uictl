@@ -13,8 +13,8 @@ BC  /usr/libexec/uictld is root:root 0711, with no setuid or setgid bit.
 BD  the daemon serves: a HELLO through the real socket reports a keyboard
     and a pointer, i.e. it holds the device this process could not open.
 BE  the running daemon is the user's uid plus the `uictl` group, is
-    non-dumpable (/proc/<pid> owned by root), has NoNewPrivs, and carries
-    the uictld AppArmor label.
+    non-dumpable (/proc/<pid> owned by root), has NoNewPrivs, and runs
+    under the uictld AppArmor profile in enforce mode.
 BF  this process cannot read /dev/input/event* either: the user is out of
     `input`. Fails until they have left it and logged in again.
 """
@@ -93,8 +93,10 @@ def main():
     if status.get("NoNewPrivs") != ["1"]:
         fail("BE: NoNewPrivs is %s" % status.get("NoNewPrivs"))
     label = open("/proc/%s/attr/apparmor/current" % pid).read().strip()
-    if not label.startswith("uictld"):
-        fail("BE: AppArmor label %r, want the uictld profile" % label)
+    # Enforce, not complain: complain mode logs and allows, so it confines
+    # nothing (M15 moved it to enforce after tests/test_m15_confined.py).
+    if label != "uictld (enforce)":
+        fail("BE: AppArmor label %r, want 'uictld (enforce)'" % label)
     else:
         print("BE daemon pid %s: in uictl, non-dumpable, NoNewPrivs, %s"
               % (pid, label))
