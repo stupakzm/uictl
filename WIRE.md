@@ -638,6 +638,27 @@ session, for some connections and not others. The daemon's policy is
 whatever it started with — which is also what makes the audit log
 meaningful.
 
+**What `exe=` holds, and what it does not.** A bound name is
+`ERR_DENIED_BY_POLICY` unless, at `HELLO`, the peer's `/proc/<pid>/exe`
+is the bound path **and** the peer has no tracer **and** every executable
+file it has mapped is a regular file owned by root (the owner of `/` as
+the daemon sees it) with no group or world write, still the inode it
+maps. Anything the daemon cannot read is a refusal. The last two
+conditions exist because the exe alone says which file a process
+started from, not whose code it runs: `LD_PRELOAD`, `LD_LIBRARY_PATH` or
+`LD_AUDIT` pointing at the user's own library, or `ptrace`, would
+otherwise let any process of the uid claim the name. The bound file
+itself must be root-owned for the same reason.
+
+It does not hold against:
+- a tracer that changed the process and detached before `HELLO`. Setting
+  `kernel.yama.ptrace_scope=2` closes this (it also stops unprivileged
+  `gdb`/`strace`);
+- a root-owned library preloaded on purpose;
+- the bound program doing what its own arguments say. A client that
+  acts on its command line (a CLI) lends its name to whoever runs it;
+  bind names of programs that decide for themselves.
+
 ## 3.6 One `HELLO` per connection
 
 A second successful `HELLO` on the same connection is

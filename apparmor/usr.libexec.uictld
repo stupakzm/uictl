@@ -203,6 +203,11 @@ profile uictld /usr/libexec/uictld {
   # purpose, because "let it read /proc" is how a confined daemon
   # acquires the ability to enumerate everything a user is running.
   @{PROC}/[0-9]*/exe r,
+  # And for a peer claiming a name bound with exe= (only then): its
+  # TracerPid and its executable mappings, because the exe alone does not
+  # say whose code runs (LD_PRELOAD, ptrace). Paths and flags, no memory.
+  @{PROC}/[0-9]*/status r,
+  @{PROC}/[0-9]*/maps r,
   audit deny @{PROC}/[0-9]*/mem rwklx,
   audit deny @{PROC}/[0-9]*/environ rwklx,
 

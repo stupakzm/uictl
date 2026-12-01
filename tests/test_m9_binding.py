@@ -17,12 +17,18 @@ ED  fails closed on an unknown exe: a non-dumpable peer, whose
     to its own binary.
 EE  the bound path is printed at startup, so an operator sees what the
     daemon read.
+EF  a peer with code mapped from a file the user owns (what LD_PRELOAD of
+    the user's own library produces) is refused a name bound to its own
+    binary.
+EG  so is a peer with a tracer attached (here PTRACE_TRACEME: the parent
+    traces it), since a tracer can make the bound binary run anything.
 
 Negative controls (run by hand, as for test_m6_idle): a uictld built
 without the strcmp check must fail EB, one that accepts an unknown exe
-must fail ED. Point UICTL_TEST_DAEMON at the mutant.
+must fail ED, one without peer_untampered() must fail EF and EG. Point
+UICTL_TEST_DAEMON at the mutant.
 """
-import ctypes, os, re, shutil, signal, socket, struct, subprocess, sys, \
+import ctypes, mmap, os, re, shutil, signal, socket, struct, subprocess, sys, \
     tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +40,7 @@ OP_HELLO = 3
 OK, ERR_DENIED_BY_POLICY = 0, 4
 NAME_MAX = 32
 PR_SET_DUMPABLE = 4
+PTRACE_TRACEME = 0
 SELF_EXE = os.readlink("/proc/self/exe")
 OTHER_EXE = "/usr/bin/true"
 ok = True
@@ -66,14 +73,14 @@ def hello(name):
     return struct.unpack_from("<H", body, 0)[0] if len(body) >= 2 else None
 
 
-def hello_non_dumpable(name):
-    """HELLO from a child that made itself non-dumpable before connecting
-    (the daemon reads /proc/<peer>/exe at accept). Exit status carries the
-    result; 255 means the child got no answer."""
+def hello_from_child(name, prepare):
+    """HELLO from a child that ran prepare() first. The exit status carries
+    the result; 255 means no answer, 254 prepare() failed, 253 an
+    exception."""
     pid = os.fork()
     if pid == 0:
         try:
-            if ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            if prepare() != 0:
                 os._exit(254)
             r = hello(name)
             os._exit(255 if r is None else r)
@@ -81,6 +88,28 @@ def hello_non_dumpable(name):
             os._exit(253)
     _, status = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(status)
+
+
+def non_dumpable():
+    # Before connecting: the daemon reads /proc/<peer>/exe at accept.
+    return ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
+
+
+def user_code(home):
+    def prepare():
+        path = os.path.join(home, "user-lib.so")
+        with open(path, "wb") as f:
+            f.write(b"\0" * mmap.PAGESIZE)
+        fd = os.open(path, os.O_RDONLY)
+        # Kept mapped until the child exits, as a preloaded library is.
+        user_code.keep = mmap.mmap(fd, mmap.PAGESIZE, prot=mmap.PROT_READ |
+                                   mmap.PROT_EXEC, flags=mmap.MAP_PRIVATE)
+        return 0
+    return prepare
+
+
+def traced():
+    return ctypes.CDLL(None).ptrace(PTRACE_TRACEME, 0, None, None)
 
 
 if os.path.exists(SOCK):
@@ -118,7 +147,9 @@ try:
         "EB": hello(b"bound-other"),
         "EC-plain": hello(b"plain"),
         "EC-unregistered": hello(b"stranger"),
-        "ED": hello_non_dumpable(b"bound-self"),
+        "ED": hello_from_child(b"bound-self", non_dumpable),
+        "EF": hello_from_child(b"bound-self", user_code(home)),
+        "EG": hello_from_child(b"bound-self", traced),
     }
 
     d.send_signal(signal.SIGTERM)
@@ -166,6 +197,22 @@ try:
         fail("ED: no audit line saying the peer's exe is unknown")
     else:
         print("ED an unreadable /proc/<pid>/exe fails closed")
+
+    # EF, EG
+    untampered = "name=bound-self is bound and this peer is traced or runs " \
+        "code the user could write"
+    for tag, what in (("EF", "code mapped from a file the user owns"),
+                      ("EG", "a tracer attached")):
+        if results[tag] != ERR_DENIED_BY_POLICY:
+            fail("%s: a peer with %s claimed a name bound to its own binary: "
+                 "%s (253/254/255: the child failed)"
+                 % (tag, what, results[tag]))
+    if results["EF"] == results["EG"] == ERR_DENIED_BY_POLICY:
+        if audit.count(untampered) != 2:
+            fail("EF/EG: want two audit lines '%s'" % untampered)
+        else:
+            print("EF a peer running code the user owns is refused")
+            print("EG a traced peer is refused")
 
     # EE
     if "uictld:   bound to %s" % SELF_EXE not in err or \

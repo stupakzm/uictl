@@ -15,6 +15,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -334,6 +335,78 @@ static int peer_exe(pid_t pid, char *out, size_t outlen) {
   if (out[0] != '/')
     return -1;
   return 0;
+}
+
+/* exe= says which file the peer was started from, not whose code it runs:
+   any process of this uid can start the bound binary with LD_PRELOAD (or
+   LD_LIBRARY_PATH, LD_AUDIT) pointing at its own library, or attach to it
+   with ptrace, and the exe still matches. So a bound name also needs a
+   peer that, at HELLO, has no tracer and has only root-owned code mapped:
+   every executable file mapping is still the inode it maps, a regular
+   file owned by root, with no group/world write. Anonymous executable
+   mappings are not judged; code written into memory needs a tracer, and
+   one still attached is refused here.
+
+   What this cannot see: a tracer that patched the process and detached
+   before HELLO (kernel.yama.ptrace_scope=2 prevents that), and a
+   root-owned library preloaded on purpose. WIRE.md §3.5.
+
+   "Root-owned" means owned by whoever owns /, read once at startup: that
+   is 0, except in a user namespace without a root mapping (run_all's
+   suites), where root's files and / alike show the overflow uid and the
+   user's files still show the user's.
+
+   Fails closed: anything unreadable or unparseable is a refusal. */
+static uid_t g_root_uid;
+
+static int peer_untampered(pid_t pid) {
+  char path[64], line[4352];
+  snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+  FILE *f = fopen(path, "re");
+  if (!f)
+    return -1;
+  long tracer = -1;
+  while (fgets(line, sizeof(line), f))
+    if (strncmp(line, "TracerPid:", 10) == 0) {
+      tracer = strtol(line + 10, NULL, 10);
+      break;
+    }
+  fclose(f);
+  if (tracer != 0)
+    return -1;
+
+  snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
+  f = fopen(path, "re");
+  if (!f)
+    return -1;
+  int good = 1;
+  while (good && fgets(line, sizeof(line), f)) {
+    char *nl = strchr(line, '\n');
+    if (!nl) { /* a line longer than PATH_MAX allows: not a real path */
+      good = 0;
+      break;
+    }
+    *nl = '\0';
+    unsigned long lo, hi, off, ino;
+    unsigned maj, mnr;
+    char perms[5];
+    int at = 0;
+    if (sscanf(line, "%lx-%lx %4s %lx %x:%x %lu %n", &lo, &hi, perms, &off,
+               &maj, &mnr, &ino, &at) < 7 ||
+        at == 0) {
+      good = 0;
+      break;
+    }
+    const char *file = line + at;
+    if (perms[2] != 'x' || file[0] != '/')
+      continue;
+    struct stat st;
+    good = stat(file, &st) == 0 && S_ISREG(st.st_mode) &&
+           st.st_ino == ino && st.st_dev == makedev(maj, mnr) &&
+           st.st_uid == g_root_uid && !(st.st_mode & 022);
+  }
+  fclose(f);
+  return good ? 0 : -1;
 }
 
 /* Roles are orthogonal to class, and deliberately so (M5). Class answers
@@ -3401,6 +3474,19 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
                   hello.client_name, (int)c->cred.pid, bind->exe);
           break;
         }
+        if (peer_untampered(c->cred.pid) < 0) {
+          result = ERR_DENIED_BY_POLICY;
+          snprintf(args, sizeof(args),
+                   "name=%s is bound and this peer is traced or runs code "
+                   "the user could write",
+                   hello.client_name);
+          fprintf(stderr,
+                  "uictld: refused HELLO name=%s from pid %d: traced, or an "
+                  "executable mapping is not a root-owned file without "
+                  "group/world write (see /proc/%d/maps)\n",
+                  hello.client_name, (int)c->cred.pid, (int)c->cred.pid);
+          break;
+        }
       }
     }
 
@@ -4922,6 +5008,13 @@ int main(void) {
     perror("uictld: prctl(PR_SET_DUMPABLE)");
     return 1;
   }
+
+  struct stat root_st;
+  if (stat("/", &root_st) < 0) {
+    perror("uictld: stat /");
+    return 1;
+  }
+  g_root_uid = root_st.st_uid;
 
   /* First thing, before any fd exists: a pure-logic check with nothing
      to unwind on failure. Same posture as uinput_denylist_selftest() —
