@@ -20,6 +20,10 @@ IE  /etc/uictl and policy.d are staged empty; no user units are staged
 IF  packaging lists match the staged tree both ways: every path in the
     deb .install files and the spec's %files exists, and every staged file
     is in a deb list.
+IG  `make install-user` (the boundary-off mode) stages the two user units
+    at 0644: the socket as shipped, the service with only ExecStart and
+    Documentation rewritten to this checkout; both pass `systemd-analyze
+    --user verify`, and the output says the mode is boundary-off.
 """
 import fnmatch, os, re, shutil, stat, subprocess, sys, tempfile
 
@@ -176,5 +180,48 @@ try:
     main(stage)
 finally:
     shutil.rmtree(stage)
+
+
+def install_user(units):
+    p = subprocess.run(["make", "-s", "install-user", "USER_UNIT_DIR=" + units],
+                       cwd=REPO, capture_output=True, text=True)
+    if p.returncode != 0:
+        fail("IG: make install-user failed:\n" + p.stdout + p.stderr)
+        return
+    if "boundary-OFF" not in p.stdout:
+        fail("IG: make install-user does not say it is the boundary-off mode")
+    if sorted(os.listdir(units)) != ["uictld.service", "uictld.socket"]:
+        fail("IG: staged %s, want the socket and the service"
+             % sorted(os.listdir(units)))
+        return
+    for name in ("uictld.socket", "uictld.service"):
+        m = stat.S_IMODE(os.stat(os.path.join(units, name)).st_mode)
+        if m != 0o644:
+            fail("IG: %s is %o, want 644" % (name, m))
+    if lines(os.path.join(units, "uictld.socket")) != \
+            lines(os.path.join(REPO, "systemd", "uictld.socket")):
+        fail("IG: uictld.socket differs from systemd/uictld.socket")
+    want = {"ExecStart": "ExecStart=%s/uictld" % REPO,
+            "Documentation": "Documentation=file:%s/WIRE.md" % REPO}
+    shipped = lines(os.path.join(REPO, "systemd", "uictld.service"))
+    staged = lines(os.path.join(units, "uictld.service"))
+    expect = [want.get(l.split("=", 1)[0], l) if "=" in l and
+              not l.startswith("#") else l for l in shipped]
+    if staged != expect:
+        fail("IG: uictld.service is not the shipped unit with only ExecStart "
+             "and Documentation rewritten")
+    if shutil.which("systemd-analyze"):
+        r = subprocess.run(["systemd-analyze", "--user", "verify",
+                            "uictld.socket", "uictld.service"],
+                           cwd=units, capture_output=True, text=True)
+        for l in (r.stdout + r.stderr).splitlines():
+            fail("IG: systemd-analyze --user verify: " + l)
+
+
+units = tempfile.mkdtemp(prefix="u12u-", dir="/tmp")
+try:
+    install_user(units)
+finally:
+    shutil.rmtree(units)
 print("== PASS ==" if ok else "== FAIL ==")
 sys.exit(0 if ok else 1)
