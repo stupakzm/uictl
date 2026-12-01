@@ -2,6 +2,7 @@
 #include "proto.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include <strings.h> /* explicit_bzero */
 #include <sys/epoll.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -376,6 +378,7 @@ static int registry_len;
    relative to it, so the directory that was checked is the directory the
    files come from. */
 #define SYS_CONFIG_DIR "/etc/uictl"
+#define SYS_GROUP "uictl"
 
 static int g_cfg_dirfd = -1;
 static int g_cfg_errno = ENOENT; /* what an open reports when there is no dir */
@@ -396,9 +399,28 @@ static const char *cfg_rule(void) {
                       : "owned by this uid with no group/world bits";
 }
 
-static void config_open(void) {
+/* Returns -1 when the daemon must not start. */
+static int config_open(void) {
   int fd = open(SYS_CONFIG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd >= 0 || errno != ENOENT) {
+    /* /etc/uictl is the half of the install that root did; the setgid
+       binary is the other half. A daemon without the group got its
+       /dev/uinput access some other way (the user's `input` membership,
+       most likely), and then the device is not behind this daemon at all.
+       That is the wrong binary or an unfinished install, and serving
+       anyway would present the boundary as real when it is not. */
+    const struct group *gr = getgrnam(SYS_GROUP);
+    if (!gr || getegid() != gr->gr_gid) {
+      fprintf(stderr,
+              "uictld: %s exists, so this daemon must run with effective "
+              "group '%s' (the installed setgid binary), but its effective "
+              "gid is %u%s — refusing to start\n",
+              SYS_CONFIG_DIR, SYS_GROUP, (unsigned)getegid(),
+              gr ? "" : " and there is no such group");
+      if (fd >= 0)
+        close(fd);
+      return -1;
+    }
     g_cfg_system = 1;
     snprintf(g_cfg_path, sizeof(g_cfg_path), "%s", SYS_CONFIG_DIR);
     struct stat st;
@@ -410,11 +432,11 @@ static void config_open(void) {
               SYS_CONFIG_DIR, cfg_rule(), strerror(g_cfg_errno));
       if (fd >= 0)
         close(fd);
-      return;
+      return 0;
     }
     g_cfg_dirfd = fd;
     fprintf(stderr, "uictld: configuration from %s\n", g_cfg_path);
-    return;
+    return 0;
   }
 
   /* HOME is known to be set: prepare_state_dir() already refused to start
@@ -427,6 +449,7 @@ static void config_open(void) {
           "uictld: configuration from %s — this uid can edit it, so it is "
           "policy, not a boundary (create %s to make it one)\n",
           g_cfg_path, SYS_CONFIG_DIR);
+  return 0;
 }
 
 static int config_openat(const char *rel) {
@@ -4759,6 +4782,27 @@ static int listen_fd_from_systemd(char *pathbuf, size_t pathlen) {
 
 int main(void) {
 
+  /* Installed setgid (M12), this process holds /dev/uinput for a group the
+     user is not in, and a ptrace or a read of /proc/<pid>/mem by any
+     process of the same uid would hand that fd over. The kernel already
+     makes a setgid process non-dumpable; this says so where it can be
+     read, and keeps it so when the binary is run without the bit.
+
+     The environment is the caller's, so under setgid it is untrusted.
+     glibc's secure mode (AT_SECURE) drops LD_* and friends. What this
+     daemon reads is: HOME (state dir and audit log, and the per-user
+     config only when /etc/uictl is absent), XDG_RUNTIME_DIR (socket),
+     NOTIFY_SOCKET / LISTEN_* (systemd), UICTL_IDLE_EXIT_SEC. None of them
+     reaches the policy when /etc/uictl exists. Pointing HOME elsewhere moves
+     the audit log, and that log was never tamper-proof against this uid.
+     The group grants only /dev/uinput, so nothing the daemon creates
+     because of these variables lands anywhere the user could not already
+     write. */
+  if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) < 0) {
+    perror("uictld: prctl(PR_SET_DUMPABLE)");
+    return 1;
+  }
+
   /* First thing, before any fd exists: a pure-logic check with nothing
      to unwind on failure. Same posture as uinput_denylist_selftest() —
      a daemon whose held-state bookkeeping is wrong must not start, since
@@ -4913,7 +4957,13 @@ int main(void) {
      a half-loaded registry. And before the device, so that what the daemon
      makes of its configuration can be checked on a machine where it may
      not create input devices (tests/test_m12_config.py). */
-  config_open();
+  if (config_open() < 0) {
+    close(audit_fd);
+    close(lockfd);
+    close(sfd);
+    socket_path_cleanup(path);
+    return 1;
+  }
   load_client_registry();
   load_key_policy();
   config_close();

@@ -27,6 +27,15 @@ CD  an /etc/uictl directory with group write: all configuration ignored,
     no per-user fallback.
 CE  /etc/uictl as a symlink: refused the same way (O_NOFOLLOW).
 CF  /etc/uictl as a regular file: refused the same way.
+CG  /etc/uictl present, but the daemon's effective gid is not the `uictl`
+    group's: it refuses to start (wrong binary or unfinished install),
+    before reading any configuration.
+CH  /etc/uictl present and no `uictl` group at all: the same refusal.
+    CA runs with no `uictl` group too, so the check only applies when
+    /etc/uictl exists.
+
+Inside the namespace the daemon's egid is 0, so "the uictl group" is a
+staged /etc/group line `uictl:x:0:`.
 """
 import os, shutil, subprocess, sys, tempfile
 
@@ -57,10 +66,15 @@ SYS_POLICY = "183-185\n"
 SYS_PROFILE = "+183\n"
 
 
-def run(tag, etc):
+GROUP_OK = "root:x:0:\nuictl:x:0:\n"
+GROUP_WRONG = "root:x:0:\nuictl:x:4242:\n"
+GROUP_NONE = "root:x:0:\n"
+
+
+def run(tag, etc, group=GROUP_OK):
     """Start a daemon with per-user config always present and /etc/uictl
     staged by `etc(root)` (a function that fills root/uictl, or None for
-    no /etc/uictl at all). Return its stderr."""
+    no /etc/uictl at all), and `group` as /etc/group. Return its stderr."""
     root = tempfile.mkdtemp(prefix="u12%s-" % tag, dir="/tmp")
     try:
         home = os.path.join(root, "h")
@@ -73,6 +87,7 @@ def run(tag, etc):
         os.makedirs(stage)
         if etc:
             etc(stage)
+        write(os.path.join(stage, "group"), group, 0o644)
         for d in ("up", "work"):
             os.makedirs(os.path.join(root, d))
         # rm first: hides a real /etc/uictl behind an overlay whiteout, so
@@ -81,7 +96,9 @@ def run(tag, etc):
             "set -e\n"
             "mount -t overlay overlay -o lowerdir=/etc,upperdir=%(r)s/up,"
             "workdir=%(r)s/work /etc\n"
-            "rm -rf /etc/uictl /etc/uictl.real\n"
+            # rm, not overwrite: writing a file the overlay has to copy up
+            # fails here, since its real owner is not mapped.
+            "rm -rf /etc/uictl /etc/uictl.real /etc/group\n"
             "cp -a %(r)s/stage/. /etc/\n"
             "mount --bind /dev/null /dev/uinput\n"
             "exec \"$0\"\n" % {"r": root})
@@ -97,7 +114,11 @@ def run(tag, etc):
             sys.exit(1)
         return p.stderr
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        # overlayfs leaves work/work at mode 000.
+        for dirpath, dirnames, _ in os.walk(root):
+            for d in dirnames:
+                os.chmod(os.path.join(dirpath, d), 0o700)
+        shutil.rmtree(root)
 
 
 def good_etc(stage, dir_mode=0o755, clients_mode=0o644):
@@ -137,7 +158,7 @@ def main():
              probe.stderr.decode().strip())
         return
 
-    err = run("a", None)
+    err = run("a", None, GROUP_NONE)
     expect("CA", err,
            has=["/.config/uictl — this uid can edit it, so it is policy, "
                 "not a boundary",
@@ -173,6 +194,16 @@ def main():
 
     err = run("f", lambda s: write(os.path.join(s, "uictl"), SYS_CLIENTS, 0o644))
     no_config_at_all("CF", err)
+
+    refused = ["/etc/uictl exists, so this daemon must run with effective "
+               "group 'uictl'", "refusing to start"]
+    err = run("g", good_etc, GROUP_WRONG)
+    expect("CG", err, has=refused,
+           lacks=["no such group", "configuration from", "registered as",
+                  "keycode(s) allowed"])
+    err = run("h", good_etc, GROUP_NONE)
+    expect("CH", err, has=refused + ["and there is no such group"],
+           lacks=["configuration from", "registered as"])
 
 
 main()
