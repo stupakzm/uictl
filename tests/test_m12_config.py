@@ -29,8 +29,10 @@ CE  /etc/uictl as a symlink: refused the same way (O_NOFOLLOW).
 CF  /etc/uictl as a regular file: refused the same way.
 CG  /etc/uictl present, but the daemon is not in the `uictl` group: it
     refuses to start (a copy started by hand, or an unfinished install),
-    before reading any configuration.
-CH  /etc/uictl present and no `uictl` group at all: the same refusal.
+    before reading any configuration, and leaves a socket already at its
+    path (the system unit's) untouched.
+CH  /etc/uictl present and no `uictl` group at all: the same refusal,
+    the socket again untouched.
     CA runs with no `uictl` group too, so the check only applies when
     /etc/uictl exists.
 CJ  the group counts as a supplementary group too, which is how the
@@ -45,7 +47,7 @@ Inside the namespace the daemon's egid is 0 and its one supplementary
 group shows as the overflow gid 65534, so "the uictl group" is a staged
 /etc/group line naming one of those.
 """
-import os, shutil, subprocess, sys, tempfile
+import os, shutil, socket, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -223,11 +225,42 @@ def main():
 
     refused = ["/etc/uictl exists, so this daemon must run in group "
                "'uictl'", "refusing to start"]
-    err = run("g", good_etc, GROUP_WRONG)
+
+    # The socket the system unit listens on sits where a refused copy
+    # would bind. A refused copy (muvor's old user unit, restart-looping)
+    # once unlinked it every two seconds, leaving the system socket unit
+    # listening on an inode nothing could reach.
+    live_sock = {}
+
+    def listening_socket(root):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        path = os.path.join(root, "r", "uictld.sock")
+        s.bind(path)
+        s.listen(1)
+        live_sock["s"] = s
+        live_sock["ino"] = os.stat(path).st_ino
+        return {}
+
+    def socket_survives(tag):
+        def check(root):
+            live_sock.pop("s").close()
+            path = os.path.join(root, "r", "uictld.sock")
+            try:
+                same = os.stat(path).st_ino == live_sock["ino"]
+            except FileNotFoundError:
+                same = False
+            if not same:
+                fail("%s: the refused daemon removed or replaced the socket "
+                     "at %s" % (tag, path))
+        return check
+
+    err = run("g", good_etc, GROUP_WRONG, env=listening_socket,
+              after=socket_survives("CG"))
     expect("CG", err, has=refused,
            lacks=["no such group", "configuration from", "registered as",
                   "keycode(s) allowed"])
-    err = run("h", good_etc, GROUP_NONE)
+    err = run("h", good_etc, GROUP_NONE, env=listening_socket,
+              after=socket_survives("CH"))
     expect("CH", err, has=refused + [": there is no such group"],
            lacks=["configuration from", "registered as"])
 

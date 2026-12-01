@@ -4976,10 +4976,32 @@ int main(void) {
     return 1;
   }
 
+  /* Before the first accept, so no connection can be classified against
+     a half-loaded registry. And before the device, so that what the daemon
+     makes of its configuration can be checked on a machine where it may
+     not create input devices (tests/test_m12_config.py).
+
+     And before the socket path is touched: config_open() is where a copy
+     that is not the system unit's refuses, and the flock below does not
+     prove the path is free. An idle socket unit holds no lock, and the
+     system unit's daemon locks in another state dir anyway. A refused copy
+     that unlinked first left the system socket unit listening on an inode
+     nothing can reach. */
+  if (config_open() < 0) {
+    close(audit_fd);
+    close(lockfd);
+    close(sfd);
+    return 1;
+  }
+  load_client_registry();
+  load_key_policy();
+  config_close();
+
   /* All of this is systemd's job under activation: it created the node,
-     bound it and called listen() before we were started. The unlink is
-     safe here only because the flock above has already established that
-     no other daemon is live. */
+     bound it and called listen() before we were started. The flock above
+     rules out another daemon using this state dir. It does not rule out
+     an idle socket unit owning the path; with /etc/uictl that case is
+     refused above, without it the path is taken over. */
   if (!g_socket_inherited) {
     if (unlink(path) < 0 && errno != ENOENT) {
       perror("uictld: unlink");
@@ -5005,21 +5027,6 @@ int main(void) {
       return 1;
     }
   }
-
-  /* Before the first accept, so no connection can be classified against
-     a half-loaded registry. And before the device, so that what the daemon
-     makes of its configuration can be checked on a machine where it may
-     not create input devices (tests/test_m12_config.py). */
-  if (config_open() < 0) {
-    close(audit_fd);
-    close(lockfd);
-    close(sfd);
-    socket_path_cleanup(path);
-    return 1;
-  }
-  load_client_registry();
-  load_key_policy();
-  config_close();
 
   uint32_t hal_caps = 0;
   struct uinput_devs devices = {-1, -1};
