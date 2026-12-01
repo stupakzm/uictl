@@ -15,6 +15,9 @@ BD  the daemon serves: a HELLO through the real socket reports a keyboard
 BE  the running daemon is the user's uid plus the `uictl` group, is
     non-dumpable (/proc/<pid> owned by root), has NoNewPrivs, and runs
     under the uictld AppArmor profile in enforce mode.
+BG  every name in /etc/uictl/clients but `uictl` is bound (exe=) to a root-owned
+    binary the user cannot replace, and /usr/bin/uictl claiming a name
+    bound elsewhere is denied by policy (M13).
 BF  this process cannot read /dev/input/event* either: the user is out of
     `input`. Fails until they have left it and logged in again.
 """
@@ -27,6 +30,19 @@ def fail(msg):
     global ok
     print("FAIL:", msg)
     ok = False
+
+
+def registry_bindings():
+    """(name, exe or None) for every entry in /etc/uictl/clients. Tokens
+    split on whitespace and `#` starts a comment, as the daemon reads it."""
+    out = []
+    for line in open("/etc/uictl/clients"):
+        toks = line.split("#", 1)[0].split()
+        if not toks:
+            continue
+        exe = [t[4:] for t in toks[2:] if t.startswith("exe=")]
+        out.append((toks[0], exe[0] if exe else None))
+    return out
 
 
 def main():
@@ -100,6 +116,43 @@ def main():
     else:
         print("BE daemon pid %s: in uictl, non-dumpable, NoNewPrivs, %s"
               % (pid, label))
+
+    # BG
+    bound = registry_bindings()
+    for name, exe in bound:
+        # `uictl` stays unbound: /usr/bin/uictl does what its argv says and
+        # any process can run it, so exe= would add nothing; and the WIRE.md
+        # §9 vectors, a commit check against the live daemon, HELLO as it.
+        if exe is None and name == "uictl":
+            continue
+        if exe is None:
+            fail("BG: %r is registered without exe=, so any process of the "
+                 "user can claim it" % name)
+            continue
+        try:
+            st = os.stat(exe)
+        except OSError as e:
+            fail("BG: %r is bound to %s, which cannot be read: %s"
+                 % (name, exe, e))
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or \
+                st.st_mode & 0o022:
+            fail("BG: %r is bound to %s (uid %d mode %o): want a root-owned "
+                 "regular file with no group/world write, or the user can "
+                 "replace it and claim the name"
+                 % (name, exe, st.st_uid, stat.S_IMODE(st.st_mode)))
+        if exe == "/usr/bin/uictl":
+            continue        # the claimer below IS that binary
+        r = subprocess.run(["/usr/bin/uictl", "hello", name],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 or "denied by policy" not in r.stdout + r.stderr:
+            fail("BG: /usr/bin/uictl claimed %r, which is bound to %s:\n%s%s"
+                 % (name, exe, r.stdout, r.stderr))
+        else:
+            print("BG %r is bound to %s; another binary claiming it is "
+                  "denied by policy" % (name, exe))
+    if not bound:
+        fail("BG: /etc/uictl/clients registers no client")
 
     # BF
     readable = []
