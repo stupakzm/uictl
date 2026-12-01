@@ -27,15 +27,20 @@ CD  an /etc/uictl directory with group write: all configuration ignored,
     no per-user fallback.
 CE  /etc/uictl as a symlink: refused the same way (O_NOFOLLOW).
 CF  /etc/uictl as a regular file: refused the same way.
-CG  /etc/uictl present, but the daemon's effective gid is not the `uictl`
-    group's: it refuses to start (wrong binary or unfinished install),
+CG  /etc/uictl present, but the daemon is not in the `uictl` group: it
+    refuses to start (a copy started by hand, or an unfinished install),
     before reading any configuration.
 CH  /etc/uictl present and no `uictl` group at all: the same refusal.
     CA runs with no `uictl` group too, so the check only applies when
     /etc/uictl exists.
+CJ  the group counts as a supplementary group too, which is how the
+    system unit grants it (SupplementaryGroups=).
+CS  $STATE_DIRECTORY (systemd's StateDirectory=), when set, is where the
+    audit log goes, instead of ~/.local/state/uictl.
 
-Inside the namespace the daemon's egid is 0, so "the uictl group" is a
-staged /etc/group line `uictl:x:0:`.
+Inside the namespace the daemon's egid is 0 and its one supplementary
+group shows as the overflow gid 65534, so "the uictl group" is a staged
+/etc/group line naming one of those.
 """
 import os, shutil, subprocess, sys, tempfile
 
@@ -68,13 +73,16 @@ SYS_PROFILE = "+183\n"
 
 GROUP_OK = "root:x:0:\nuictl:x:0:\n"
 GROUP_WRONG = "root:x:0:\nuictl:x:4242:\n"
+GROUP_SUPPLEMENTARY = "root:x:0:\nuictl:x:65534:\n"
 GROUP_NONE = "root:x:0:\n"
 
 
-def run(tag, etc, group=GROUP_OK):
+def run(tag, etc, group=GROUP_OK, env=None, after=None):
     """Start a daemon with per-user config always present and /etc/uictl
     staged by `etc(root)` (a function that fills root/uictl, or None for
-    no /etc/uictl at all), and `group` as /etc/group. Return its stderr."""
+    no /etc/uictl at all), and `group` as /etc/group. `env(root)` returns
+    extra environment; `after(root)` inspects the temp tree before it is
+    removed. Return the daemon's stderr."""
     root = tempfile.mkdtemp(prefix="u12%s-" % tag, dir="/tmp")
     try:
         home = os.path.join(root, "h")
@@ -104,7 +112,8 @@ def run(tag, etc, group=GROUP_OK):
             "exec \"$0\"\n" % {"r": root})
         p = subprocess.run(
             ["unshare", "-rm", "sh", "-c", script, DAEMON], cwd=REPO,
-            env=dict(os.environ, HOME=home, XDG_RUNTIME_DIR=run_dir),
+            env=dict(os.environ, HOME=home, XDG_RUNTIME_DIR=run_dir,
+                     **(env(root) if env else {})),
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
             timeout=10)
         if "pointer fd=" in p.stderr or p.returncode == 0:
@@ -112,6 +121,8 @@ def run(tag, etc, group=GROUP_OK):
             fail("%s: the daemon got a real device; stopping" % tag)
             print(p.stderr)
             sys.exit(1)
+        if after:
+            after(root)
         return p.stderr
     finally:
         # overlayfs leaves work/work at mode 000.
@@ -195,15 +206,33 @@ def main():
     err = run("f", lambda s: write(os.path.join(s, "uictl"), SYS_CLIENTS, 0o644))
     no_config_at_all("CF", err)
 
-    refused = ["/etc/uictl exists, so this daemon must run with effective "
-               "group 'uictl'", "refusing to start"]
+    refused = ["/etc/uictl exists, so this daemon must run in group "
+               "'uictl'", "refusing to start"]
     err = run("g", good_etc, GROUP_WRONG)
     expect("CG", err, has=refused,
            lacks=["no such group", "configuration from", "registered as",
                   "keycode(s) allowed"])
     err = run("h", good_etc, GROUP_NONE)
-    expect("CH", err, has=refused + ["and there is no such group"],
+    expect("CH", err, has=refused + [": there is no such group"],
            lacks=["configuration from", "registered as"])
+
+    err = run("j", good_etc, GROUP_SUPPLEMENTARY)
+    expect("CJ", err, has=["configuration from /etc/uictl\n",
+                           "client 'sysclient' registered as"],
+           lacks=["refusing to start"])
+
+    def state_env(root):
+        d = os.path.join(root, "state")
+        os.makedirs(d, mode=0o700)
+        return {"STATE_DIRECTORY": d}
+
+    def state_used(root):
+        if not os.path.exists(os.path.join(root, "state", "audit.log")):
+            fail("CS: no audit.log in $STATE_DIRECTORY")
+        if os.path.exists(os.path.join(root, "h", ".local", "state")):
+            fail("CS: ~/.local/state was created although "
+                 "$STATE_DIRECTORY was set")
+    run("s", None, GROUP_NONE, env=state_env, after=state_used)
 
 
 main()

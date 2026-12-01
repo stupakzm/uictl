@@ -81,7 +81,38 @@ static int mkdir_0700(const char *path, const char *what) {
   return -1;
 }
 
+static int check_state_dir(const char *dir) {
+  struct stat st;
+  if (stat(dir, &st) < 0) {
+    perror("uictld: stat state dir");
+    return -1;
+  }
+  if (st.st_uid != getuid()) {
+    fprintf(stderr, "uictld: state dir not owned by current uid\n");
+    return -1;
+  }
+  if (st.st_mode & 0077) {
+    fprintf(stderr, "uictld: state dir has group/world bits\n");
+    return -1;
+  }
+  return 0;
+}
+
 static int prepare_state_dir(char *out, size_t outlen) {
+  /* Under the system unit (M12), ProtectSystem=strict leaves no writable
+     path in the user's home, and systemd hands over a directory it made
+     for this instance (StateDirectory=). Used as given, never created:
+     systemd owns its lifecycle and mode. */
+  const char *sd = getenv("STATE_DIRECTORY");
+  if (sd && *sd) {
+    int n = snprintf(out, outlen, "%s", sd);
+    if (n < 0 || (size_t)n >= outlen) {
+      fprintf(stderr, "uictld: state dir path too long\n");
+      return -1;
+    }
+    return check_state_dir(out);
+  }
+
   const char *home = getenv("HOME");
   if (!home) {
     fprintf(stderr, "uictld: HOME not set\n");
@@ -129,20 +160,7 @@ static int prepare_state_dir(char *out, size_t outlen) {
     return -1;
   if (mkdir_0700(out, "uictld state: audit log and singleton lock") < 0)
     return -1;
-  struct stat st;
-  if (stat(out, &st) < 0) {
-    perror("uictld: stat state dir");
-    return -1;
-  }
-  if (st.st_uid != getuid()) {
-    fprintf(stderr, "uictld: state dir not owned by current uid\n");
-    return -1;
-  }
-  if (st.st_mode & 0077) {
-    fprintf(stderr, "uictld: state dir has group/world bits\n");
-    return -1;
-  }
-  return 0;
+  return check_state_dir(out);
 }
 
 static int open_audit_log(const char *state_dir) {
@@ -380,6 +398,25 @@ static int registry_len;
 #define SYS_CONFIG_DIR "/etc/uictl"
 #define SYS_GROUP "uictl"
 
+/* 1 if this process has group g, as egid or supplementary; -1 on error. */
+static int have_group(gid_t g) {
+  if (getegid() == g)
+    return 1;
+  int n = getgroups(0, NULL);
+  if (n < 0)
+    return -1;
+  gid_t *list = calloc((size_t)n + 1, sizeof(*list));
+  if (!list)
+    return -1;
+  n = getgroups(n, list);
+  int found = n < 0 ? -1 : 0;
+  for (int i = 0; i < n; i++)
+    if (list[i] == g)
+      found = 1;
+  free(list);
+  return found;
+}
+
 static int g_cfg_dirfd = -1;
 static int g_cfg_errno = ENOENT; /* what an open reports when there is no dir */
 static int g_cfg_system;         /* 1: SYS_CONFIG_DIR; 0: ~/.config/uictl */
@@ -403,20 +440,28 @@ static const char *cfg_rule(void) {
 static int config_open(void) {
   int fd = open(SYS_CONFIG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd >= 0 || errno != ENOENT) {
-    /* /etc/uictl is the half of the install that root did; the setgid
-       binary is the other half. A daemon without the group got its
-       /dev/uinput access some other way (the user's `input` membership,
-       most likely), and then the device is not behind this daemon at all.
-       That is the wrong binary or an unfinished install, and serving
-       anyway would present the boundary as real when it is not. */
+    /* /etc/uictl is the half of the install that root did; the system
+       unit granting the `uictl` group (SupplementaryGroups=) is the other
+       half. A daemon without the group got its /dev/uinput access some
+       other way (the user's `input` membership, most likely), and then the
+       device is not behind this daemon at all. That is a copy started by
+       hand or an unfinished install, and serving anyway would present the
+       boundary as real when it is not. */
     const struct group *gr = getgrnam(SYS_GROUP);
-    if (!gr || getegid() != gr->gr_gid) {
+    int member = gr ? have_group(gr->gr_gid) : 0;
+    if (member < 0) {
+      perror("uictld: getgroups");
+      if (fd >= 0)
+        close(fd);
+      return -1;
+    }
+    if (!member) {
       fprintf(stderr,
-              "uictld: %s exists, so this daemon must run with effective "
-              "group '%s' (the installed setgid binary), but its effective "
-              "gid is %u%s — refusing to start\n",
-              SYS_CONFIG_DIR, SYS_GROUP, (unsigned)getegid(),
-              gr ? "" : " and there is no such group");
+              "uictld: %s exists, so this daemon must run in group '%s' "
+              "(started by uictld@UID.service), and it is not%s — refusing "
+              "to start\n",
+              SYS_CONFIG_DIR, SYS_GROUP,
+              gr ? "" : ": there is no such group");
       if (fd >= 0)
         close(fd);
       return -1;
@@ -4782,22 +4827,25 @@ static int listen_fd_from_systemd(char *pathbuf, size_t pathlen) {
 
 int main(void) {
 
-  /* Installed setgid (M12), this process holds /dev/uinput for a group the
-     user is not in, and a ptrace or a read of /proc/<pid>/mem by any
-     process of the same uid would hand that fd over. The kernel already
-     makes a setgid process non-dumpable; this says so where it can be
-     read, and keeps it so when the binary is run without the bit.
+  /* Under the system unit (M12) this process runs as the user's uid but
+     holds /dev/uinput through a group the user is not in. Any process of
+     the same uid could ptrace it, or read /proc/<pid>/mem or
+     /proc/<pid>/fd, and take that fd. Non-dumpable closes all three.
 
-     The environment is the caller's, so under setgid it is untrusted.
-     glibc's secure mode (AT_SECURE) drops LD_* and friends. What this
-     daemon reads is: HOME (state dir and audit log, and the per-user
-     config only when /etc/uictl is absent), XDG_RUNTIME_DIR (socket),
-     NOTIFY_SOCKET / LISTEN_* (systemd), UICTL_IDLE_EXIT_SEC. None of them
-     reaches the policy when /etc/uictl exists. Pointing HOME elsewhere moves
-     the audit log, and that log was never tamper-proof against this uid.
-     The group grants only /dev/uinput, so nothing the daemon creates
-     because of these variables lands anywhere the user could not already
-     write. */
+     Setting it here leaves the instructions from execve() to this line
+     open to a tracer that attached early. Two things close that window
+     from outside: the installed binary is root:root 0711, and the kernel
+     starts a program its caller cannot read as non-dumpable; and the
+     AppArmor profile, which attaches at exec, denies tracedby.
+
+     The environment comes from PID 1 under the system unit. Started by
+     hand it is the user's, but such a copy lacks the uictl group and
+     refuses to start once /etc/uictl exists (config_open). What this
+     daemon reads: HOME and STATE_DIRECTORY (state dir and audit log; HOME
+     also locates the per-user config, used only without /etc/uictl),
+     XDG_RUNTIME_DIR (socket), NOTIFY_SOCKET / LISTEN_* (systemd),
+     UICTL_IDLE_EXIT_SEC. None of them reaches the policy when /etc/uictl
+     exists. */
   if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) < 0) {
     perror("uictld: prctl(PR_SET_DUMPABLE)");
     return 1;

@@ -63,7 +63,7 @@ SUITES = [
     ("test_m11_groups.py",       "own",    "M11: the key-group table is what its names say"),
     ("test_m11_profiles.py",     "own",    "M11: per-client key profiles, every path, fail-closed config"),
     ("test_m12_config.py",       "own",    "M12: /etc/uictl wins when present, with no per-user fallback"),
-    ("test_m12_dumpable.py",     "own",    "M12: the daemon is non-dumpable even without setgid"),
+    ("test_m12_dumpable.py",     "own",    "M12: the daemon makes itself non-dumpable"),
 ]
 
 # M4 step 11 named four cells; M4.5 added three more. Each maps to the

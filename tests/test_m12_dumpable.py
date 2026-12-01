@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""M12 step 3: the daemon is non-dumpable even without the setgid bit.
+"""M12 step 3: the daemon makes itself non-dumpable.
 
-A dumpable daemon can be ptraced, or have /proc/<pid>/mem read, by any
-process of the same uid, and that hands over its /dev/uinput fd. Setgid
-makes the kernel mark it non-dumpable; uictld also says so itself with
-prctl(PR_SET_DUMPABLE, 0), and this suite checks the effect on a plain
-(not setgid) build, where only the prctl can cause it.
+Under the system unit the daemon runs as the user's uid but holds
+/dev/uinput through the `uictl` group. While dumpable, it can be ptraced,
+or have /proc/<pid>/mem read, by any process of the same uid, and that
+hands over its /dev/uinput fd. uictld calls prctl(PR_SET_DUMPABLE, 0);
+this suite runs the repo build, which the user can read, so only the prctl
+can make it non-dumpable.
 
 The observable effect: the kernel makes /proc/<pid>/* of a non-dumpable
 process owned by root. A dumpable one's files are owned by its own uid.
