@@ -67,7 +67,7 @@ def result_of(s):
 
 def start_daemon(home, registry=None, mode=0o600):
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg, exist_ok=True)
+    os.makedirs(cfg, mode=0o700, exist_ok=True)
     # prepare_state_dir() does a single mkdir, not mkdir -p, so the
     # parent has to exist. (Same is true on a real first run with no
     # ~/.local/state -- noted as an open item, not this task's job.)

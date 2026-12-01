@@ -143,7 +143,7 @@ def drain(fd, seconds=0.5):
 def make_home(prefix="uictl-m55-"):
     home = tempfile.mkdtemp(prefix=prefix)
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg)
+    os.makedirs(cfg, mode=0o700)
     os.makedirs(os.path.join(home, ".local", "state"))
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("183-194\n")

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""M12 step 2: where the daemon reads its registry and policy from.
+"""M12 step 2 and M14: where the daemon reads its registry and policy from,
+and what the directories holding them must look like.
 
 /etc/uictl (root-owned) wins whenever it exists, with no fallback to the
 per-user ~/.config/uictl, which every process of the uid can edit.
@@ -42,6 +43,16 @@ CS  $UICTL_STATE_DIR (set by the system unit), when set, is where the
 CT  systemd's own $STATE_DIRECTORY is ignored: muvor's user unit sets it
     (StateDirectory=muvor, mode 0755) and a daemon that honoured it
     refused to start there.
+
+M14, the directories (a writer of one can delete or rename the files):
+DA  ~/.config/uictl with group write: all configuration ignored, with a
+    `chmod 700` hint.
+DB  ~/.config/uictl at 0700: used.
+DC  ~/.config/uictl as a symlink: ignored the same way as DA.
+DD  a per-user policy.d at 0700: its profile is used.
+DE  a per-user policy.d with group write: its profiles are ignored and the
+    entry naming one is dropped; other entries stay.
+DF  /etc/uictl/policy.d with group write: the same, under the /etc rule.
 
 Inside the namespace the daemon's egid is 0 and its one supplementary
 group shows as the overflow gid 65534, so "the uictl group" is a staged
@@ -107,6 +118,9 @@ def run(tag, etc, group=GROUP_OK, env=None, after=None):
         cfg = os.path.join(home, ".config", "uictl")
         write(os.path.join(cfg, "clients"), USER_CLIENTS, 0o600)
         write(os.path.join(cfg, "policy"), USER_POLICY, 0o600)
+        # As a correct install has it (M14), whatever this run's umask
+        # made of the directory: under 002 it would be 0775 and refused.
+        os.chmod(cfg, 0o700)
         stage = os.path.join(root, "stage")
         os.makedirs(stage)
         if etc:
@@ -296,6 +310,72 @@ def main():
             fail("CT: no audit.log in ~/.local/state/uictl")
     err = run("t", None, GROUP_NONE, env=foreign_env, after=foreign_ignored)
     expect("CT", err, lacks=["state dir has group/world bits"])
+
+    # M14: the directories, not just the files. A writer of a directory
+    # cannot plant a file that passes the owner check, but can delete or
+    # rename one: the registry gone drops every client to untrusted, a
+    # profile gone fails it.
+    def user_cfg(root):
+        return os.path.join(root, "h", ".config", "uictl")
+
+    def user_dir_mode(mode):
+        def f(root):
+            os.chmod(user_cfg(root), mode)
+            return {}
+        return f
+
+    user_ignored = ["/.config/uictl must be a directory owned by this uid "
+                    "with no group/world write",
+                    "chmod 700",
+                    "every client is 'untrusted'",
+                    "ALL key injection will be refused"]
+
+    err = run("da", None, GROUP_NONE, env=user_dir_mode(0o775))
+    expect("DA", err, has=user_ignored,
+           lacks=["registered as", "keycode(s) allowed"])
+
+    err = run("db", None, GROUP_NONE, env=user_dir_mode(0o700))
+    expect("DB", err, has=["client 'userclient' registered as"],
+           lacks=["must be a directory"])
+
+    def user_dir_symlink(root):
+        d = user_cfg(root)
+        os.rename(d, d + ".real")
+        os.symlink("uictl.real", d)
+        return {}
+    err = run("dc", None, GROUP_NONE, env=user_dir_symlink)
+    expect("DC", err, has=user_ignored, lacks=["registered as"])
+
+    def user_profile(pd_mode):
+        def f(root):
+            d = user_cfg(root)
+            write(os.path.join(d, "clients"),
+                  USER_CLIENTS + "userprof standard keys=myprof\n", 0o600)
+            write(os.path.join(d, "policy.d", "myprof"), "+183\n", 0o600)
+            os.chmod(os.path.join(d, "policy.d"), pd_mode)
+            return {}
+        return f
+
+    err = run("dd", None, GROUP_NONE, env=user_profile(0o700))
+    expect("DD", err, has=["client 'userprof' registered as 'standard'",
+                           "client 'userclient' registered as"],
+           lacks=["policy.d must be a directory"])
+
+    err = run("de", None, GROUP_NONE, env=user_profile(0o775))
+    expect("DE", err,
+           has=["/.config/uictl/policy.d must be a directory owned by this "
+                "uid with no group/world write",
+                "client 'userclient' registered as"],
+           lacks=["userprof"])
+
+    err = run("df", lambda s: (good_etc(s),
+                               os.chmod(os.path.join(s, "uictl", "policy.d"),
+                                        0o775)))
+    expect("DF", err,
+           has=["/etc/uictl/policy.d must be a directory owned by root "
+                "with no group/world write",
+                "configuration from /etc/uictl\n"],
+           lacks=["sysclient", "userclient"])
 
 
 main()

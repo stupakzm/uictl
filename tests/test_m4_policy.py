@@ -86,7 +86,7 @@ def move():
 
 def start(home, policy=None, mode=0o600):
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg, exist_ok=True)
+    os.makedirs(cfg, mode=0o700, exist_ok=True)
     os.makedirs(os.path.join(home, ".local", "state"), exist_ok=True)
     # Register this suite as `interactive` so M4 step 10's rate limit
     # (5/s for an unregistered client) does not turn its bursts of taps

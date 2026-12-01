@@ -126,7 +126,7 @@ home = os.path.join(tmp, "home")
 d = None
 try:
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg, exist_ok=True)
+    os.makedirs(cfg, mode=0o700, exist_ok=True)
     os.makedirs(os.path.join(home, ".local", "state"), exist_ok=True)
     # F13-F15 plus the bare left control: all unbound on a normal desktop,
     # and a modifier alone does nothing. Never widen this set -- the suite
@@ -319,7 +319,7 @@ finally:
 home2 = tempfile.mkdtemp(prefix="uictl-release-real-")
 try:
     cfg = os.path.join(home2, ".config", "uictl")
-    os.makedirs(cfg)
+    os.makedirs(cfg, mode=0o700)
     os.makedirs(os.path.join(home2, ".local", "state"))
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("183-185\n")

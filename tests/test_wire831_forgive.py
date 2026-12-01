@@ -125,7 +125,7 @@ def keys_only(evs):
 def make_home():
     home = tempfile.mkdtemp(prefix="uictl-forgive-")
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg)
+    os.makedirs(cfg, mode=0o700)
     os.makedirs(os.path.join(home, ".local", "state"))
     # F13-F24. Never widen this -- the suite injects for real, and the
     # codes just above F24 are Super and a level-5 shift once XKB is done

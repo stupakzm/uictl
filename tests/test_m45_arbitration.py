@@ -146,7 +146,7 @@ def keys_only(evs):
 def make_home(prefix):
     home = tempfile.mkdtemp(prefix=prefix)
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg)
+    os.makedirs(cfg, mode=0o700)
     os.makedirs(os.path.join(home, ".local", "state"))
     # F13-F24 only. This used to be 183-199, on the theory that the codes
     # above F24 were unassigned -- they are, in the kernel header, but XKB

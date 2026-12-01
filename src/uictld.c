@@ -441,6 +441,46 @@ static const char *cfg_rule(void) {
                       : "owned by this uid with no group/world bits";
 }
 
+/* M14. Directories too, not just files: a writer of the directory cannot
+   plant a file that passes cfg_stat_ok, but can delete or rename one, and
+   a registry gone is every client dropped to untrusted. Write bits only,
+   in both modes: reading a directory of non-secret config harms nothing,
+   and mkdir's 0755 is then fine. */
+static int cfg_dir_ok(int fd) {
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISDIR(st.st_mode))
+    return 0;
+  return st.st_uid == (g_cfg_system ? 0 : getuid()) && !(st.st_mode & 022);
+}
+
+static const char *cfg_dir_rule(void) {
+  return g_cfg_system ? "owned by root with no group/world write"
+                      : "owned by this uid with no group/world write";
+}
+
+static int g_cfg_pdfd = -1;          /* policy.d, checked like the root */
+static int g_cfg_pd_errno = ENOENT;
+
+/* policy.d is optional: absent just means no profile files. */
+static void config_open_policy_d(void) {
+  int fd = openat(g_cfg_dirfd, "policy.d",
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    g_cfg_pd_errno = errno;
+    return;
+  }
+  if (!cfg_dir_ok(fd)) {
+    g_cfg_pd_errno = EACCES;
+    fprintf(stderr,
+            "uictld: %s/policy.d must be a directory %s — ignoring every "
+            "profile in it\n",
+            g_cfg_path, cfg_dir_rule());
+    close(fd);
+    return;
+  }
+  g_cfg_pdfd = fd;
+}
+
 /* Returns -1 when the daemon must not start. */
 static int config_open(void) {
   int fd = open(SYS_CONFIG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -473,8 +513,7 @@ static int config_open(void) {
     }
     g_cfg_system = 1;
     snprintf(g_cfg_path, sizeof(g_cfg_path), "%s", SYS_CONFIG_DIR);
-    struct stat st;
-    if (fd < 0 || fstat(fd, &st) < 0 || !cfg_stat_ok(&st)) {
+    if (fd < 0 || !cfg_dir_ok(fd)) {
       g_cfg_errno = fd < 0 ? errno : EACCES;
       fprintf(stderr,
               "uictld: %s exists but is not a directory %s (%s) — ignoring "
@@ -486,19 +525,37 @@ static int config_open(void) {
     }
     g_cfg_dirfd = fd;
     fprintf(stderr, "uictld: configuration from %s\n", g_cfg_path);
+    config_open_policy_d();
     return 0;
   }
 
   /* HOME is known to be set: prepare_state_dir() already refused to start
      without it, and its path is longer than this one. */
   snprintf(g_cfg_path, sizeof(g_cfg_path), "%s/.config/uictl", getenv("HOME"));
-  g_cfg_dirfd = open(g_cfg_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (g_cfg_dirfd < 0)
-    g_cfg_errno = errno;
   fprintf(stderr,
           "uictld: configuration from %s — this uid can edit it, so it is "
           "policy, not a boundary (create %s to make it one)\n",
           g_cfg_path, SYS_CONFIG_DIR);
+  fd = open(g_cfg_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0 && errno == ENOENT) {
+    g_cfg_errno = errno;
+    return 0;
+  }
+  /* Fail closed, as /etc does: no configuration at all rather than a
+     registry read from a directory someone else could have emptied. A
+     symlink lands here too (ENOTDIR under O_NOFOLLOW|O_DIRECTORY). */
+  if (fd < 0 || !cfg_dir_ok(fd)) {
+    g_cfg_errno = fd < 0 ? errno : EACCES;
+    fprintf(stderr,
+            "uictld: %s must be a directory %s (chmod 700 %s) — ignoring ALL "
+            "configuration\n",
+            g_cfg_path, cfg_dir_rule(), g_cfg_path);
+    if (fd >= 0)
+      close(fd);
+    return 0;
+  }
+  g_cfg_dirfd = fd;
+  config_open_policy_d();
   return 0;
 }
 
@@ -510,7 +567,18 @@ static int config_openat(const char *rel) {
   return openat(g_cfg_dirfd, rel, O_RDONLY | O_CLOEXEC);
 }
 
+static int config_openat_profile(const char *name) {
+  if (g_cfg_pdfd < 0) {
+    errno = g_cfg_dirfd < 0 ? g_cfg_errno : g_cfg_pd_errno;
+    return -1;
+  }
+  return openat(g_cfg_pdfd, name, O_RDONLY | O_CLOEXEC);
+}
+
 static void config_close(void) {
+  if (g_cfg_pdfd >= 0)
+    close(g_cfg_pdfd);
+  g_cfg_pdfd = -1;
   if (g_cfg_dirfd >= 0)
     close(g_cfg_dirfd);
   g_cfg_dirfd = -1;
@@ -1194,16 +1262,15 @@ static int profile_operand(unsigned char *bits, int set, const char *tok) {
    and every client that named it is dropped from the registry. Same
    all-or-nothing the registry already applies to its own tokens. */
 static int profile_load_file(const char *name, int line_no) {
-  char rel[128], path[384];
-  int n = snprintf(rel, sizeof(rel), "policy.d/%s", name);
-  if (n < 0 || (size_t)n >= sizeof(rel)) {
+  char path[384];
+  int n = snprintf(path, sizeof(path), "%s/policy.d/%s", g_cfg_path, name);
+  if (n < 0 || (size_t)n >= sizeof(path)) {
     fprintf(stderr, "uictld: client registry line %d: profile path too long\n",
             line_no);
     return -1;
   }
-  snprintf(path, sizeof(path), "%s/%s", g_cfg_path, rel);
 
-  int fd = config_openat(rel);
+  int fd = config_openat_profile(name);
   if (fd < 0) {
     fprintf(stderr,
             "uictld: client registry line %d: no profile `%s` (not a preset, "

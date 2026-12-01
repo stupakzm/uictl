@@ -117,7 +117,7 @@ if os.path.exists(SOCK):
 
 home = tempfile.mkdtemp(prefix="uictl-wire5a-")
 cfg = os.path.join(home, ".config", "uictl")
-os.makedirs(cfg)
+os.makedirs(cfg, mode=0o700)
 os.makedirs(os.path.join(home, ".local", "state"))
 # No policy file, on purpose -- see EA. A clients entry only so the rate
 # limiter does not turn EB's sweep into ERR_RATE_LIMITED.

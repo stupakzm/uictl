@@ -683,9 +683,16 @@ chosen once, at startup:
   checks means no configuration at all (every client `untrusted`, no
   keys), never "use the per-user files instead".
 - **`~/.config/uictl` otherwise**, under the per-user rule: files owned by
-  the daemon's uid with no group or world bits. The daemon says at
-  startup that this root is policy, not a boundary, because every process
-  of that uid can edit it.
+  the daemon's uid with no group or world bits. The directory MUST be a
+  directory (not a symlink) owned by that uid with no group or world
+  write; if it is not, the daemon uses no configuration at all and says
+  `chmod 700`. The daemon says at startup that this root is policy, not a
+  boundary, because every process of that uid can edit it.
+
+Under either root, `policy.d` MUST pass the same directory rule as the
+root itself, or every profile file in it is ignored (and every registry
+entry naming one is dropped, §5B.0.1). A writer of a directory cannot
+plant a file that passes the owner check, but can delete or rename one.
 
 With `/etc/uictl` present the daemon MUST also hold the group `uictl`
 (as its effective or a supplementary group) and refuses to start without

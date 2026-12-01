@@ -119,7 +119,7 @@ home = tempfile.mkdtemp(prefix="uictl-seq-")
 d = None
 try:
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg)
+    os.makedirs(cfg, mode=0o700)
     os.makedirs(os.path.join(home, ".local", "state"))
     # Modifiers and F13/F14 only: a bare modifier does nothing and F13+
     # is unbound, so a full run is invisible on a real desktop.

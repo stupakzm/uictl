@@ -96,7 +96,7 @@ def burst(s, n, start=2, src=SRC_CLI):
 
 def start_daemon(home, registry=None):
     cfg = os.path.join(home, ".config", "uictl")
-    os.makedirs(cfg, exist_ok=True)
+    os.makedirs(cfg, mode=0o700, exist_ok=True)
     os.makedirs(os.path.join(home, ".local", "state"), exist_ok=True)
     with open(os.path.join(cfg, "policy"), "w") as f:
         f.write("183-185\n")            # F13-F15, unbound everywhere

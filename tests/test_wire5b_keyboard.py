@@ -149,7 +149,7 @@ if os.path.exists(SOCK):
 
 home = tempfile.mkdtemp(prefix="uictl-wire5b-")
 cfg = os.path.join(home, ".config", "uictl")
-os.makedirs(cfg)
+os.makedirs(cfg, mode=0o700)
 os.makedirs(os.path.join(home, ".local", "state"))
 # F13-F24, plus KEY_POWER on purpose: FB needs a code that is in the
 # allowlist AND on the deny-list, to prove which one wins.

@@ -110,7 +110,7 @@ def child_storm(q):
 
 
 home = tempfile.mkdtemp(prefix="uictl-storm-")
-os.makedirs(os.path.join(home, ".config", "uictl"))
+os.makedirs(os.path.join(home, ".config", "uictl"), mode=0o700)
 os.makedirs(os.path.join(home, ".local", "state"))
 audit_path = os.path.join(home, ".local", "state", "uictl", "audit.log")
 
