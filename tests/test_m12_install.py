@@ -82,6 +82,7 @@ def main(stage):
         "SupplementaryGroups=uictl",
         "Environment=XDG_RUNTIME_DIR=/run/user/%i",
         "StateDirectory=uictl/%i", "StateDirectoryMode=0700",
+        "Environment=UICTL_STATE_DIR=/var/lib/uictl/%i",
         "Type=notify", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
         "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
         "DevicePolicy=closed", "DeviceAllow=/dev/uinput rw",
@@ -175,5 +176,5 @@ try:
     main(stage)
 finally:
     shutil.rmtree(stage)
-print("PASS" if ok else "FAILED")
+print("== PASS ==" if ok else "== FAIL ==")
 sys.exit(0 if ok else 1)

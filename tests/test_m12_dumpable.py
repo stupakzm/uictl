@@ -13,6 +13,9 @@ process owned by root. A dumpable one's files are owned by its own uid.
 
 Starts its own daemon on a private HOME and runtime dir, so it runs beside
 a live uictld. It creates the daemon's devices and sends nothing to them.
+Runs outside any user namespace (run_all's UNWRAPPED), where /proc
+ownership means something, so once /etc/uictl exists the daemon needs the
+`uictl` group, which run_all's launch line grants.
 
 DA  /proc/<pid>/status of a running daemon is owned by root, not by us.
 """
@@ -24,11 +27,6 @@ DAEMON = os.environ.get("UICTL_TEST_DAEMON", os.path.join(REPO, "uictld"))
 
 
 def main():
-    if os.path.lexists("/etc/uictl"):
-        # The plain build refuses to start once /etc/uictl exists (M12):
-        # run_all runs this suite only before that install.
-        print("FAIL: /etc/uictl exists; this suite needs the per-user mode")
-        return False
     root = tempfile.mkdtemp(prefix="u12d-", dir="/tmp")
     home, run = os.path.join(root, "h"), os.path.join(root, "r")
     os.makedirs(run, mode=0o700)
@@ -61,5 +59,5 @@ def main():
 
 
 ok = main()
-print("PASS" if ok else "FAILED")
+print("== PASS ==" if ok else "== FAIL ==")
 sys.exit(0 if ok else 1)

@@ -10,8 +10,9 @@ The ordering is not a nicety. Suites split into two kinds and the split
 is invisible from the outside:
 
   own     starts its own daemon, usually with HOME in a temp dir so it
-          controls the policy file. Fails confusingly if a uictld is
-          already listening -- the socket is taken.
+          controls the policy file. Fails confusingly if another uictld is
+          running: many suites find their device node by name, and a live
+          daemon's nodes have the same names.
   shared  talks to a daemon that is already up, under the real HOME.
           Fails confusingly if one is not.
 
@@ -19,16 +20,32 @@ Running them in the wrong order produces failures that look like bugs in
 the daemon (that is exactly how `test_m35_evkey_churn` was first seen to
 "fail"), so this script owns the daemon lifecycle instead of the reader.
 
+The run gets a private XDG_RUNTIME_DIR: after M12 the real socket path
+belongs to the system socket unit uictld@UID.socket, which would start the
+live daemon on a connect.
+
+Once /etc/uictl exists (M12's boundary install), a test daemon would read
+root's config, and refuse to start without the `uictl` group. Each suite
+then runs in `unshare -rm` with /etc/uictl hidden behind an overlay, so the
+suites mean what they meant before the install. They still need the real
+devices, which a user outside `input` cannot open; see device_access().
+
 Usage:  python3 tests/run_all.py [-k SUBSTRING]
 Exit:   0 if every suite passed or skipped for an environmental reason.
 """
-import os, re, signal, subprocess, socket, sys, time
+import os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)        # the suites get this for free; the runner
 import uictl_expect             # is invoked as tests/run_all.py, so it does not
 REPO = os.path.dirname(HERE)
-SOCK = os.path.join(os.environ["XDG_RUNTIME_DIR"], "uictld.sock")
+
+SANDBOX = os.path.lexists("/etc/uictl")
+# Run as they are even after the install: the first two stage /etc
+# themselves, and the third looks at /proc ownership, which a user
+# namespace makes meaningless.
+UNWRAPPED = {"test_m12_config.py", "test_m12_install.py",
+             "test_m12_dumpable.py"}
 
 # (suite, mode, what this suite is the evidence for)
 SUITES = [
@@ -130,22 +147,74 @@ def check_grabs(suites):
     return bad
 
 
-def daemon_up():
-    if not os.path.exists(SOCK):
-        return False
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        s.connect(SOCK)
+def private_env():
+    """Point XDG_RUNTIME_DIR at a fresh temp tree. Returns the tree."""
+    root = tempfile.mkdtemp(prefix="uall-", dir="/tmp")
+    run_dir = os.path.join(root, "r")
+    os.makedirs(run_dir, mode=0o700)
+    os.environ["XDG_RUNTIME_DIR"] = run_dir
+    return root
+
+
+def live_daemons():
+    """pids of running uictld processes. By process, not by connecting:
+    after M12 a connect to the real socket would start the daemon."""
+    r = subprocess.run(["pgrep", "-x", "uictld"], capture_output=True,
+                       text=True)
+    return r.stdout.split()
+
+
+def remove_tree(root):
+    # overlayfs leaves its work/work directory at mode 000.
+    for dirpath, dirnames, _ in os.walk(root):
+        for d in dirnames:
+            os.chmod(os.path.join(dirpath, d), 0o700)
+    shutil.rmtree(root)
+
+
+def wrap(cmd, name, root):
+    """cmd as is, or inside a user+mount namespace that hides /etc/uictl."""
+    if not SANDBOX or name in UNWRAPPED:
+        return cmd
+    ov = tempfile.mkdtemp(prefix="ov-", dir=root)
+    os.makedirs(os.path.join(ov, "up"))
+    os.makedirs(os.path.join(ov, "work"))
+    # Mount as uid 0 (mount(8) refuses otherwise), then map back to the
+    # real uid before exec: as uid 0 the daemon would log every peer as
+    # uid=0, which is exactly what test_m36_hello's forgery check looks for.
+    script = ("set -e\n"
+              "mount -t overlay overlay -o lowerdir=/etc,upperdir=%(o)s/up,"
+              "workdir=%(o)s/work /etc\n"
+              "rm -rf /etc/uictl\n"
+              "exec unshare --map-user=%(u)d --map-group=%(g)d \"$@\"\n"
+              % {"o": ov, "u": os.getuid(), "g": os.getgid()})
+    return ["unshare", "-rm", "sh", "-c", script, "sh"] + cmd
+
+
+def device_access():
+    """The suites create devices and read them back, so they need what
+    the broker exists to keep from everything else: /dev/uinput and the
+    event nodes. After M12 the user is in neither group, so a run is a
+    privileged, temporary grant to this process tree only."""
+    if os.access("/dev/uinput", os.W_OK):
         return True
-    except OSError:
-        return False
-    finally:
-        s.close()
+    groups = "input uictl" if subprocess.run(
+        ["getent", "group", "uictl"], capture_output=True).returncode == 0 \
+        else "input"
+    print("refusing to run: this process cannot open /dev/uinput, so no "
+          "suite could create\n  a device. Run it with the groups granted "
+          "for this run only:\n\n"
+          "    sudo systemd-run --pty --same-dir --uid=%d --gid=%d \\\n"
+          "      -p SupplementaryGroups=\"%s\" -E PATH=\"$PATH\" \\\n"
+          "      python3 tests/run_all.py\n"
+          % (os.getuid(), os.getgid(), groups))
+    return False
 
 
-def run(suite):
+def run(suite, root):
     t0 = time.monotonic()
-    r = subprocess.run([sys.executable, os.path.join("tests", suite)],
+    r = subprocess.run(wrap([sys.executable, os.path.join("tests", suite)],
+                            suite, root),
                        cwd=REPO, capture_output=True, text=True, timeout=600)
     dt = time.monotonic() - t0
     out = r.stdout + r.stderr
@@ -162,11 +231,18 @@ def main():
         only = sys.argv[2]
     suites = [s for s in SUITES if only is None or only in s[0]]
 
-    if daemon_up():
-        print("refusing to run: a uictld is already listening on %s\n"
-              "  the 'own' suites start their own daemon and would fail on a "
-              "taken socket.\n  stop it first: kill -TERM $(pgrep -x uictld)"
-              % SOCK)
+    pids = live_daemons()
+    if pids:
+        print("refusing to run: uictld is running (pid %s). Many suites find "
+              "their device node by\n  name, and its nodes have the same "
+              "names. Stop it, and its socket so nothing\n  restarts it:\n\n"
+              "    systemctl --user stop uictld.service           "
+              "# the user-unit setup\n"
+              "    sudo systemctl stop uictld@%d.socket uictld@%d.service   "
+              "# after M12\n" % (" ".join(pids), os.getuid(), os.getuid()))
+        return 2
+
+    if not device_access():
         return 2
 
     ungrabbed = check_grabs(suites)
@@ -181,6 +257,15 @@ def main():
               "fds in its finally block.")
         return 2
 
+    root = private_env()
+    try:
+        return run_suites(suites, root)
+    finally:
+        remove_tree(root)
+
+
+def run_suites(suites, root):
+    sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "uictld.sock")
     results = {}
     failed_output = []
 
@@ -189,7 +274,7 @@ def main():
             if mode != group:
                 continue
             print("  %-28s " % suite, end="", flush=True)
-            verdict, dt, out = run(suite)
+            verdict, dt, out = run(suite, root)
             results[suite] = verdict
             print("%-5s %5.1fs  %s" % (verdict, dt, what))
             if verdict == "FAIL":
@@ -205,7 +290,8 @@ def main():
     if shared:
         print("\n== suites that need a daemon already running ==")
         errlog = open(os.path.join(REPO, ".run_all_daemon.err"), "w+")
-        d = subprocess.Popen([os.path.join(REPO, "uictld")], cwd=REPO,
+        d = subprocess.Popen(wrap([os.path.join(REPO, "uictld")], "uictld",
+                                  root), cwd=REPO,
                              stdout=subprocess.DEVNULL, stderr=errlog)
         time.sleep(1.0)
         if d.poll() is not None:
@@ -241,8 +327,8 @@ def main():
                 if "BUG" in line:
                     print("     " + line)
             results["daemon stderr"] = "FAIL"
-        if os.path.exists(SOCK):
-            print("\n  !! the socket outlived the daemon: %s" % SOCK)
+        if os.path.exists(sock):
+            print("\n  !! the socket outlived the daemon: %s" % sock)
             results["socket cleanup"] = "FAIL"
 
     print("\n== matrix ==")

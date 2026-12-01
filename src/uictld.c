@@ -100,10 +100,15 @@ static int check_state_dir(const char *dir) {
 
 static int prepare_state_dir(char *out, size_t outlen) {
   /* Under the system unit (M12), ProtectSystem=strict leaves no writable
-     path in the user's home, and systemd hands over a directory it made
-     for this instance (StateDirectory=). Used as given, never created:
-     systemd owns its lifecycle and mode. */
-  const char *sd = getenv("STATE_DIRECTORY");
+     path in the user's home, so the unit names a directory systemd made
+     for this instance (StateDirectory=uictl/%i). Used as given, never
+     created: systemd owns its lifecycle and mode.
+
+     Our own variable, not systemd's $STATE_DIRECTORY: any unit that
+     starts this binary may have a StateDirectory= of its own (muvor's
+     user unit does, for its log), and that is not where this daemon's
+     audit log belongs. */
+  const char *sd = getenv("UICTL_STATE_DIR");
   if (sd && *sd) {
     int n = snprintf(out, outlen, "%s", sd);
     if (n < 0 || (size_t)n >= outlen) {
@@ -4841,7 +4846,7 @@ int main(void) {
      The environment comes from PID 1 under the system unit. Started by
      hand it is the user's, but such a copy lacks the uictl group and
      refuses to start once /etc/uictl exists (config_open). What this
-     daemon reads: HOME and STATE_DIRECTORY (state dir and audit log; HOME
+     daemon reads: HOME and UICTL_STATE_DIR (state dir and audit log; HOME
      also locates the per-user config, used only without /etc/uictl),
      XDG_RUNTIME_DIR (socket), NOTIFY_SOCKET / LISTEN_* (systemd),
      UICTL_IDLE_EXIT_SEC. None of them reaches the policy when /etc/uictl

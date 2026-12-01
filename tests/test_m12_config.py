@@ -35,8 +35,11 @@ CH  /etc/uictl present and no `uictl` group at all: the same refusal.
     /etc/uictl exists.
 CJ  the group counts as a supplementary group too, which is how the
     system unit grants it (SupplementaryGroups=).
-CS  $STATE_DIRECTORY (systemd's StateDirectory=), when set, is where the
+CS  $UICTL_STATE_DIR (set by the system unit), when set, is where the
     audit log goes, instead of ~/.local/state/uictl.
+CT  systemd's own $STATE_DIRECTORY is ignored: muvor's user unit sets it
+    (StateDirectory=muvor, mode 0755) and a daemon that honoured it
+    refused to start there.
 
 Inside the namespace the daemon's egid is 0 and its one supplementary
 group shows as the overflow gid 65534, so "the uictl group" is a staged
@@ -224,17 +227,32 @@ def main():
     def state_env(root):
         d = os.path.join(root, "state")
         os.makedirs(d, mode=0o700)
-        return {"STATE_DIRECTORY": d}
+        return {"UICTL_STATE_DIR": d}
 
     def state_used(root):
         if not os.path.exists(os.path.join(root, "state", "audit.log")):
-            fail("CS: no audit.log in $STATE_DIRECTORY")
+            fail("CS: no audit.log in $UICTL_STATE_DIR")
         if os.path.exists(os.path.join(root, "h", ".local", "state")):
             fail("CS: ~/.local/state was created although "
-                 "$STATE_DIRECTORY was set")
+                 "$UICTL_STATE_DIR was set")
     run("s", None, GROUP_NONE, env=state_env, after=state_used)
+
+    def foreign_env(root):
+        d = os.path.join(root, "muvor-state")
+        os.makedirs(d)
+        os.chmod(d, 0o755)
+        return {"STATE_DIRECTORY": d}
+
+    def foreign_ignored(root):
+        if os.path.exists(os.path.join(root, "muvor-state", "audit.log")):
+            fail("CT: audit.log written into a foreign $STATE_DIRECTORY")
+        if not os.path.exists(os.path.join(root, "h", ".local", "state",
+                                           "uictl", "audit.log")):
+            fail("CT: no audit.log in ~/.local/state/uictl")
+    err = run("t", None, GROUP_NONE, env=foreign_env, after=foreign_ignored)
+    expect("CT", err, lacks=["state dir has group/world bits"])
 
 
 main()
-print("PASS" if ok else "FAILED")
+print("== PASS ==" if ok else "== FAIL ==")
 sys.exit(0 if ok else 1)

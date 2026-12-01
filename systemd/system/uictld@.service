@@ -24,12 +24,14 @@ User=%i
 SupplementaryGroups=uictl
 # A system service has no session environment.
 Environment=XDG_RUNTIME_DIR=/run/user/%i
-# Audit log and singleton lock: /var/lib/uictl/UID. The daemon reads
-# $STATE_DIRECTORY, because ProtectSystem=strict leaves nothing under
-# $HOME writable. 0700: the daemon refuses a state dir with group/world
-# bits.
+# Audit log and singleton lock: /var/lib/uictl/UID, because
+# ProtectSystem=strict leaves nothing under $HOME writable. systemd creates
+# it; UICTL_STATE_DIR tells the daemon (it does not read $STATE_DIRECTORY,
+# which any unit's StateDirectory= sets). 0700: the daemon refuses a state
+# dir with group/world bits.
 StateDirectory=uictl/%i
 StateDirectoryMode=0700
+Environment=UICTL_STATE_DIR=/var/lib/uictl/%i
 
 # A restart drops every connection and releases every held key (WIRE.md
 # §8.3): safe, but visible to clients.
