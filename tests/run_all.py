@@ -64,6 +64,7 @@ SUITES = [
     ("test_m11_profiles.py",     "own",    "M11: per-client key profiles, every path, fail-closed config"),
     ("test_m12_config.py",       "own",    "M12: /etc/uictl wins when present, with no per-user fallback"),
     ("test_m12_dumpable.py",     "own",    "M12: the daemon makes itself non-dumpable"),
+    ("test_m12_install.py",      "own",    "M12: the boundary install stages what packaging lists"),
 ]
 
 # M4 step 11 named four cells; M4.5 added three more. Each maps to the
@@ -95,6 +96,7 @@ MATRIX = [
     ("key profiles (M11)",        "test_m11_profiles.py"),
     ("config root (M12)",         "test_m12_config.py"),
     ("non-dumpable (M12)",        "test_m12_dumpable.py"),
+    ("boundary install (M12)",    "test_m12_install.py"),
 ]
 
 

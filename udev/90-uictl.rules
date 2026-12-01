@@ -1,0 +1,9 @@
+# uictl (M12): /dev/uinput belongs to group `uictl`, which only
+# uictld@UID.service holds. No user is in it, so no user process can open
+# the device; every injection goes through the broker.
+#
+# `:=` makes the assignment final: a later rule (a 99-*.rules handing the
+# device to `input`, as dotool and ydotool installs do) cannot take it
+# back. static_node applies it to the node created at boot, before the
+# uinput module is loaded.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP:="uictl", MODE:="0660", OPTIONS+="static_node=uinput"

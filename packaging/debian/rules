@@ -16,3 +16,10 @@ override_dh_auto_test:
 	# a remarkable thing to ship. The device suites belong on a
 	# developer's desktop; CI runs the device-free ones.
 	python3 tests/test_wire9_vectors.py
+
+# dh_fixperms makes every executable 0755. uictld is 0711 on purpose: a
+# program its caller cannot read is started non-dumpable, so no process
+# of the user can ptrace it before it marks itself (plan.md §M12).
+override_dh_fixperms:
+	dh_fixperms
+	chmod 0711 debian/uictl/usr/libexec/uictld

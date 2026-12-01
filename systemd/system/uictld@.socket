@@ -1,0 +1,36 @@
+# uictl input broker — the listening socket, for one user (M12).
+#
+# A SYSTEM template unit, instantiated per user by UID:
+#   sudo systemctl enable --now uictld@$(id -u).socket
+#
+# Why system and not user scope: the daemon needs the `uictl` group, which
+# is what /dev/uinput belongs to and which no user holds. Only PID 1 can
+# grant a group without a setgid binary (SupplementaryGroups= in the
+# service), and a setgid bit would not survive the hardening a user unit
+# applies anyway (plan.md §M12). The socket is still the user's: in their
+# runtime dir, owned by them, mode 0600, so the peer uid the daemon sees is
+# its own uid, exactly as with the user units (WIRE.md §3).
+
+[Unit]
+Description=uictl input broker socket for UID %i
+Documentation=file:/usr/share/uictl/WIRE.md
+# /run/user/UID exists only while the user has a session. Start after it
+# appears; PartOf stops this socket before logind removes the directory.
+Requires=user-runtime-dir@%i.service
+After=user-runtime-dir@%i.service
+PartOf=user-runtime-dir@%i.service
+
+[Socket]
+ListenStream=/run/user/%i/uictld.sock
+# NOT OPTIONAL, as in the user unit: systemd's default is 0666. uictld
+# refuses an inherited socket that is not its own uid's or has group or
+# world bits.
+SocketUser=%i
+SocketMode=0600
+RemoveOnStop=yes
+# One daemon serving many connections (see systemd/uictld.socket).
+Accept=no
+
+[Install]
+# Comes up with the user's runtime directory, i.e. at their first login.
+WantedBy=user-runtime-dir@%i.service

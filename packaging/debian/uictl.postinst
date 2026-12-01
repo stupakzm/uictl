@@ -10,28 +10,31 @@ case "$1" in
     if [ -x /sbin/apparmor_parser ] && [ -d /sys/kernel/security/apparmor ]; then
       /sbin/apparmor_parser -r -T -W /etc/apparmor.d/usr.libexec.uictld || true
     fi
-    # User units are per-user; a package cannot enable them for people
-    # who are not logged in and should not try. Tell the administrator
-    # what the next step is instead of guessing at it.
+    # /dev/uinput belongs to this group (udev rule); no user is in it,
+    # only uictld@UID.service, which gets it from SupplementaryGroups=.
+    if ! getent group uictl >/dev/null; then
+      addgroup --system uictl
+    fi
+    if [ -d /run/udev ]; then
+      udevadm control --reload
+      udevadm trigger --action=change --sysname-match=uinput
+    fi
+    # The socket is per user, and which users get one is the
+    # administrator's call. Tell them the next step instead of guessing.
     cat <<'MSG'
 
-uictl is installed. Two things it deliberately did NOT do for you:
+uictl is installed. Per user who should have an input broker:
 
-  1. Add yourself to the `input` group, which is what lets uictld open
-     /dev/uinput:
+  1. Enable their socket (by UID):
 
-         sudo usermod -aG input $USER      # then log out and back in
+         sudo systemctl enable --now uictld@$(id -u USER).socket
 
-     The whole point of this broker is that this membership belongs to
-     it and to nothing else. If other programs of yours have it, take
-     it away from them.
+  2. Write their clients and policy into /etc/uictl (root:root, 0644).
+     Until then every client is untrusted and no key can be typed.
 
-  2. Enable the socket, which is per-user:
-
-         systemctl --user enable --now uictld.socket
-
-     Enable the SOCKET, not the service: the socket exists from login
-     and the daemon starts on the first client connection.
+  3. Take them out of the `input` group, and remove any udev rule that
+     hands /dev/uinput to `input`. That membership is what let every
+     program of theirs inject input without asking.
 
 MSG
     ;;

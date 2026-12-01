@@ -150,6 +150,8 @@ profile uictld /usr/libexec/uictld {
   # socket in the abstract namespace. Send only: the daemon writes
   # READY=1 and STOPPING=1 and never reads a reply.
   unix (create, connect, send, getattr) type=dgram,
+  # The system manager's readiness socket is a path, not abstract (M12).
+  /run/systemd/notify w,
 
   # ---- state: the audit log and the singleton lock -------------------
   # `k` on both because the lock is flock()ed and the log is opened
@@ -159,6 +161,10 @@ profile uictld /usr/libexec/uictld {
   owner @{HOME}/.local/state/uictl/ rw,
   owner @{HOME}/.local/state/uictl/audit.log rwk,
   owner @{HOME}/.local/state/uictl/uictld.lock rwk,
+  # Under the system unit (M12): systemd's StateDirectory=uictl/UID.
+  owner /var/lib/uictl/[0-9]*/ r,
+  owner /var/lib/uictl/[0-9]*/audit.log rwk,
+  owner /var/lib/uictl/[0-9]*/uictld.lock rwk,
 
   # ---- config: read-only, and only these two files -------------------
   # The client registry decides who gets elevated and the policy file
@@ -167,6 +173,19 @@ profile uictld /usr/libexec/uictld {
   owner @{HOME}/.config/uictl/ r,
   owner @{HOME}/.config/uictl/clients r,
   owner @{HOME}/.config/uictl/policy r,
+  owner @{HOME}/.config/uictl/policy.d/ r,
+  owner @{HOME}/.config/uictl/policy.d/* r,
+  # The boundary install (M12): root's copy, not `owner` (root owns it).
+  /etc/uictl/ r,
+  /etc/uictl/clients r,
+  /etc/uictl/policy r,
+  /etc/uictl/policy.d/ r,
+  /etc/uictl/policy.d/* r,
+  # getgrnam("uictl"): with /etc/uictl present the daemon checks that it
+  # holds that group. nsswitch here is `files systemd`; files answers
+  # first for a group that exists.
+  /etc/nsswitch.conf r,
+  /etc/group r,
 
   # Everything else under the user's home is off limits. Listed
   # explicitly rather than left to the default deny, because this is the

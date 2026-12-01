@@ -60,7 +60,9 @@ jobs:
           test -x stage/usr/bin/uictl
           test -f stage/usr/lib/pkgconfig/uictl.pc
           grep -q '^ExecStart=/usr/libexec/uictld$' \
-            stage/usr/lib/systemd/user/uictld.service
+            stage/usr/lib/systemd/system/uictld@.service
+      - name: the boundary install (M12) stages what packaging lists
+        run: python3 tests/test_m12_install.py
 
   units:
     runs-on: ubuntu-latest

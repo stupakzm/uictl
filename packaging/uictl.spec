@@ -22,10 +22,9 @@ destructive-key deny-list, a per-user keycode allowlist, an audit log,
 and an optional confirmation prompt for flagged clients.
 
 It exists because Linux file permissions are UID+GID+mode, so the kernel
-cannot gate /dev/uinput per-binary. Installing this package does not
-change that on its own -- the point is to remove input-group membership
-from everything else and leave the broker as the sole holder of the
-device.
+cannot gate /dev/uinput per-binary. This package gives the device to a
+`uictl` group that only the broker's service holds, so the broker is the
+one way in; remove users from `input` to complete it.
 
 %package        devel
 Summary:        C client library for the uictl input broker
@@ -58,14 +57,21 @@ linking this.
 # device-free ones run here.
 python3 tests/test_wire9_vectors.py
 
+%pre
+getent group uictl >/dev/null || groupadd -r uictl
+
 %files
 %license LICENSE
 %doc README.md
-%{_libexecdir}/uictld
+# 0711: a program its caller cannot read starts non-dumpable (plan.md M12).
+%attr(0711,root,root) %{_libexecdir}/uictld
 %{_bindir}/uictl
 %{_bindir}/uictl-confirm
-%{_userunitdir}/uictld.socket
-%{_userunitdir}/uictld.service
+%{_unitdir}/uictld@.socket
+%{_unitdir}/uictld@.service
+%{_udevrulesdir}/90-uictl.rules
+%dir %{_sysconfdir}/uictl
+%dir %{_sysconfdir}/uictl/policy.d
 %dir %{_datadir}/uictl
 %{_datadir}/uictl/proto.json
 %{_datadir}/uictl/vectors.json
@@ -80,19 +86,18 @@ python3 tests/test_wire9_vectors.py
 %{_libdir}/pkgconfig/uictl.pc
 
 %post
-# Two things this package deliberately does not do: add anyone to the
-# input group, and enable a per-user socket unit. Both are the
-# administrator's and the user's calls respectively.
+udevadm control --reload
+udevadm trigger --action=change --sysname-match=uinput
+# Which users get a broker is the administrator's call.
 cat <<'MSG'
 
-uictl is installed. Next, per user:
+uictl is installed. Per user who should have an input broker:
 
-    sudo usermod -aG input $USER          # log out and back in
-    systemctl --user enable --now uictld.socket
+    sudo systemctl enable --now uictld@$(id -u USER).socket
 
-Enable the SOCKET, not the service: it exists from login and the daemon
-starts on the first client connection. And take input-group membership
-away from anything else that has it -- that is the whole point.
+then write their clients and policy into /etc/uictl (root:root, 0644),
+and take them out of the `input` group. Until /etc/uictl has a policy,
+every client is untrusted and no key can be typed.
 
 MSG
 

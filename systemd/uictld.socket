@@ -1,10 +1,11 @@
 # uictl input broker — the listening socket.
 #
-# User scope, deliberately: `systemctl --user`, never a system unit.
-# The daemon runs as the user and its only privilege is `input` group
-# membership. A system-wide unit would run it as root or as a dedicated
-# user, and either one turns "the broker is the only thing that needs
-# that membership" into "the broker needs more than the user has".
+# User scope: the boundary-OFF mode. The daemon runs as the user with the
+# user's own `input` membership, so every other process of the user can
+# open /dev/uinput too, and the config is the user's to edit. It is policy
+# and audit, not a boundary. The boundary mode is the system template
+# unit, systemd/system/uictld@.socket, installed by `make install`
+# (plan.md §M12).
 #
 # Install:
 #   make install-user          # copies both units, fixing ExecStart

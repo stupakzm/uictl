@@ -1,0 +1,69 @@
+# uictl input broker — the daemon, for one user (M12).
+#
+# Started by uictld@UID.socket on the first client connection. Runs as
+# that user, plus the `uictl` group that /dev/uinput belongs to. See
+# uictld@.socket for why this is a system unit.
+
+[Unit]
+Description=uictl input broker for UID %i (uictld)
+Documentation=file:/usr/share/uictl/WIRE.md
+Requires=uictld@%i.socket
+After=uictld@%i.socket
+
+[Service]
+# READY=1 once the devices exist and the accept loop is armed (see
+# systemd/uictld.service).
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/libexec/uictld
+
+User=%i
+# The one privilege. Granted here, by PID 1, so the binary carries no
+# setgid bit and the environment the daemon starts with is systemd's, not
+# a caller's. uictld refuses to start without it once /etc/uictl exists.
+SupplementaryGroups=uictl
+# A system service has no session environment.
+Environment=XDG_RUNTIME_DIR=/run/user/%i
+# Audit log and singleton lock: /var/lib/uictl/UID. The daemon reads
+# $STATE_DIRECTORY, because ProtectSystem=strict leaves nothing under
+# $HOME writable. 0700: the daemon refuses a state dir with group/world
+# bits.
+StateDirectory=uictl/%i
+StateDirectoryMode=0700
+
+# A restart drops every connection and releases every held key (WIRE.md
+# §8.3): safe, but visible to clients.
+Restart=on-failure
+RestartSec=1s
+
+# --- hardening -------------------------------------------------------
+# All of it holds here: unlike a setgid binary under a user unit, a group
+# granted by PID 1 survives NoNewPrivileges and namespacing. The AppArmor
+# profile (/etc/apparmor.d/usr.libexec.uictld) is the fine-grained layer.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+# read-only, not yes: M9's exe= binding compares /proc/<peer>/exe against
+# paths that are often under /home.
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# No network of any kind (rule 2), enforced by the kernel. AF_UNIX only.
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+# /dev/uinput and nothing else from /dev: no /dev/input/event*, which is
+# rule 7 (no keylogging surface) enforced from outside the process.
+DevicePolicy=closed
+DeviceAllow=/dev/uinput rw

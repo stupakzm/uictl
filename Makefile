@@ -72,17 +72,34 @@ includedir ?= $(prefix)/include
 datarootdir ?= $(prefix)/share
 datadir ?= $(datarootdir)
 sysconfdir ?= /etc
-# Units shipped by a package go under $(prefix)/lib, never /etc: /etc is
-# the administrator's, and a package that writes there takes away their
-# ability to override.
-systemduserdir ?= $(prefix)/lib/systemd/user
+# Units and udev rules shipped by a package go under $(prefix)/lib, never
+# /etc: /etc is the administrator's, and a package that writes there takes
+# away their ability to override.
+systemdsystemunitdir ?= $(prefix)/lib/systemd/system
+udevrulesdir ?= $(prefix)/lib/udev/rules.d
 apparmordir ?= $(sysconfdir)/apparmor.d
 
 INSTALL ?= install
 
+# The boundary install (M12, plan.md). The daemon runs from a system
+# template unit, uictld@UID.service, as the user plus the `uictl` group
+# that the udev rule gives /dev/uinput. Its config is root's, in
+# /etc/uictl (created empty here: every client untrusted, no keys, until
+# root writes `clients` and `policy`).
+#
+# uictld is 0711, not 0755. A program its caller cannot read is started
+# non-dumpable by the kernel, which closes the window between execve()
+# and the daemon's own PR_SET_DUMPABLE against a same-uid ptrace.
+#
+# No user units here: under /etc/uictl a user-unit daemon lacks the group
+# and refuses to start. `make install-user` is the boundary-off mode.
+#
+# With DESTDIR set (a package build or a staging root) only files are
+# written; the group, the udev reload and the per-user enable are the
+# package scripts' or the administrator's.
 install: all lib proto.json vectors.json
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(libexecdir)
-	$(INSTALL) -m 0755 uictld $(DESTDIR)$(libexecdir)/uictld
+	$(INSTALL) -m 0711 uictld $(DESTDIR)$(libexecdir)/uictld
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(bindir)
 	$(INSTALL) -m 0755 uictl $(DESTDIR)$(bindir)/uictl
 	$(INSTALL) -m 0755 uictl-confirm $(DESTDIR)$(bindir)/uictl-confirm
@@ -100,16 +117,33 @@ install: all lib proto.json vectors.json
 	$(INSTALL) -m 0644 proto.json $(DESTDIR)$(datadir)/uictl/proto.json
 	$(INSTALL) -m 0644 vectors.json $(DESTDIR)$(datadir)/uictl/vectors.json
 	$(INSTALL) -m 0644 WIRE.md $(DESTDIR)$(datadir)/uictl/WIRE.md
-	$(INSTALL) -d -m 0755 $(DESTDIR)$(systemduserdir)
-	$(INSTALL) -m 0644 systemd/uictld.socket \
-	  $(DESTDIR)$(systemduserdir)/uictld.socket
+	$(INSTALL) -d -m 0755 $(DESTDIR)$(systemdsystemunitdir)
+	sed -e 's|^Documentation=file:.*|Documentation=file:$(datadir)/uictl/WIRE.md|' \
+	    systemd/system/uictld@.socket \
+	    > $(DESTDIR)$(systemdsystemunitdir)/uictld@.socket
 	sed -e 's|^ExecStart=.*|ExecStart=$(libexecdir)/uictld|' \
 	    -e 's|^Documentation=file:.*|Documentation=file:$(datadir)/uictl/WIRE.md|' \
-	    systemd/uictld.service > $(DESTDIR)$(systemduserdir)/uictld.service
-	chmod 0644 $(DESTDIR)$(systemduserdir)/uictld.service
+	    systemd/system/uictld@.service \
+	    > $(DESTDIR)$(systemdsystemunitdir)/uictld@.service
+	chmod 0644 $(DESTDIR)$(systemdsystemunitdir)/uictld@.socket \
+	  $(DESTDIR)$(systemdsystemunitdir)/uictld@.service
+	$(INSTALL) -d -m 0755 $(DESTDIR)$(udevrulesdir)
+	$(INSTALL) -m 0644 udev/90-uictl.rules $(DESTDIR)$(udevrulesdir)/90-uictl.rules
+	$(INSTALL) -d -m 0755 $(DESTDIR)$(sysconfdir)/uictl \
+	  $(DESTDIR)$(sysconfdir)/uictl/policy.d
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(apparmordir)
 	$(INSTALL) -m 0644 apparmor/usr.libexec.uictld \
 	  $(DESTDIR)$(apparmordir)/usr.libexec.uictld
+	@set -e; if [ -z "$(DESTDIR)" ]; then \
+	  getent group uictl >/dev/null || groupadd --system uictl; \
+	  udevadm control --reload; \
+	  udevadm trigger --action=change --sysname-match=uinput; \
+	  systemctl daemon-reload; \
+	  echo; \
+	  echo "installed. per user, as root:  systemctl enable --now uictld@UID.socket"; \
+	  echo "then put that user's clients/policy into $(sysconfdir)/uictl (root:root, 0644)"; \
+	  echo "and take them out of the input group. README: Install."; \
+	fi
 
 uninstall:
 	rm -f $(DESTDIR)$(libexecdir)/uictld
@@ -120,17 +154,18 @@ uninstall:
 	rm -f $(DESTDIR)$(datadir)/uictl/proto.json
 	rm -f $(DESTDIR)$(datadir)/uictl/vectors.json
 	rm -f $(DESTDIR)$(datadir)/uictl/WIRE.md
-	rm -f $(DESTDIR)$(systemduserdir)/uictld.socket
-	rm -f $(DESTDIR)$(systemduserdir)/uictld.service
+	rm -f $(DESTDIR)$(systemdsystemunitdir)/uictld@.socket
+	rm -f $(DESTDIR)$(systemdsystemunitdir)/uictld@.service
+	rm -f $(DESTDIR)$(udevrulesdir)/90-uictl.rules
 	rm -f $(DESTDIR)$(apparmordir)/usr.libexec.uictld
 	-rmdir $(DESTDIR)$(includedir)/uictl $(DESTDIR)$(datadir)/uictl 2>/dev/null
+	@echo "left in place: $(sysconfdir)/uictl (configuration) and the uictl group"
 
 # ---- user-scope systemd install (M6) --------------------------------
-# User units only. There is deliberately no system-wide install target:
-# the daemon runs as the user and its only privilege is `input` group
-# membership, and a system unit would have to run it as root or as a
-# dedicated user -- which turns "the broker is the only thing that needs
-# that membership" into "the broker needs more than the user has".
+# The boundary-OFF mode: the daemon runs from this checkout as the user,
+# on the user's own `input` membership, with the config in ~/.config/uictl.
+# Every process of the user can open /dev/uinput and edit that config, so
+# this is policy and audit, not a boundary. `make install` is the boundary.
 #
 # ExecStart is rewritten rather than templated, so the file in systemd/
 # stays a valid unit that `systemd-analyze verify` can check as shipped.
@@ -150,6 +185,9 @@ install-user: uictld uictl uictl-confirm systemd/uictld.socket systemd/uictld.se
 	@echo
 	@echo "note:  enable the SOCKET, not the service. the socket exists"
 	@echo "       from login and the daemon starts on the first connect."
+	@echo
+	@echo "this is the boundary-OFF mode: anything running as you can still"
+	@echo "open /dev/uinput and edit ~/.config/uictl. see \`make install\`."
 
 uninstall-user:
 	rm -f $(USER_UNIT_DIR)/uictld.socket $(USER_UNIT_DIR)/uictld.service
