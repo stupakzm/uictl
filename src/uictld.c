@@ -360,7 +360,90 @@ struct client_reg {
 static struct client_reg registry[MAX_REGISTERED_CLIENTS];
 static int registry_len;
 
-/* Read ~/.config/uictl/clients once at startup: one `name class` pair
+/* ---- configuration root (M12) ----------------------------------------
+   The registry and the key policy decide what every client may do, so a
+   process that can edit them can widen its own rights and restart the
+   daemon. ~/.config/uictl is editable by every process of this uid, which
+   is the uid every client runs as. /etc/uictl, root-owned, is not.
+
+   So /etc/uictl wins whenever it EXISTS, and there is no fallback from it:
+   an /etc/uictl that fails its checks means no configuration at all
+   (every client untrusted, no keys), never "use the per-user files
+   instead". A fallback would let anyone who can break the system config
+   (or just make it look wrong) hand control back to the editable copy.
+
+   One directory fd, opened and checked once, and every file opened
+   relative to it, so the directory that was checked is the directory the
+   files come from. */
+#define SYS_CONFIG_DIR "/etc/uictl"
+
+static int g_cfg_dirfd = -1;
+static int g_cfg_errno = ENOENT; /* what an open reports when there is no dir */
+static int g_cfg_system;         /* 1: SYS_CONFIG_DIR; 0: ~/.config/uictl */
+static char g_cfg_path[200];     /* for messages only */
+
+/* Root-owned and not writable by group or world for /etc: the files are
+   meant to be 0644, since nothing in them is secret. The per-user rule is
+   the stricter one it always was (security rule 4). */
+static int cfg_stat_ok(const struct stat *st) {
+  if (g_cfg_system)
+    return st->st_uid == 0 && !(st->st_mode & 022);
+  return st->st_uid == getuid() && !(st->st_mode & 077);
+}
+
+static const char *cfg_rule(void) {
+  return g_cfg_system ? "owned by root with no group/world write"
+                      : "owned by this uid with no group/world bits";
+}
+
+static void config_open(void) {
+  int fd = open(SYS_CONFIG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd >= 0 || errno != ENOENT) {
+    g_cfg_system = 1;
+    snprintf(g_cfg_path, sizeof(g_cfg_path), "%s", SYS_CONFIG_DIR);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) < 0 || !cfg_stat_ok(&st)) {
+      g_cfg_errno = fd < 0 ? errno : EACCES;
+      fprintf(stderr,
+              "uictld: %s exists but is not a directory %s (%s) — ignoring "
+              "ALL configuration, with no fallback to ~/.config/uictl\n",
+              SYS_CONFIG_DIR, cfg_rule(), strerror(g_cfg_errno));
+      if (fd >= 0)
+        close(fd);
+      return;
+    }
+    g_cfg_dirfd = fd;
+    fprintf(stderr, "uictld: configuration from %s\n", g_cfg_path);
+    return;
+  }
+
+  /* HOME is known to be set: prepare_state_dir() already refused to start
+     without it, and its path is longer than this one. */
+  snprintf(g_cfg_path, sizeof(g_cfg_path), "%s/.config/uictl", getenv("HOME"));
+  g_cfg_dirfd = open(g_cfg_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (g_cfg_dirfd < 0)
+    g_cfg_errno = errno;
+  fprintf(stderr,
+          "uictld: configuration from %s — this uid can edit it, so it is "
+          "policy, not a boundary (create %s to make it one)\n",
+          g_cfg_path, SYS_CONFIG_DIR);
+}
+
+static int config_openat(const char *rel) {
+  if (g_cfg_dirfd < 0) {
+    errno = g_cfg_errno;
+    return -1;
+  }
+  return openat(g_cfg_dirfd, rel, O_RDONLY | O_CLOEXEC);
+}
+
+static void config_close(void) {
+  if (g_cfg_dirfd >= 0)
+    close(g_cfg_dirfd);
+  g_cfg_dirfd = -1;
+}
+
+/* Read the `clients` file once at startup: one `name class` pair
    per line, `#` comments, blanks ignored.
 
    Startup and not per-HELLO, deliberately. Re-reading per request would
@@ -375,16 +458,10 @@ static int registry_len;
    decides who gets elevated, so another user being able to write it
    would be the whole game. */
 static void load_client_registry(void) {
-  const char *home = getenv("HOME");
-  if (!home)
-    return;
-
   char path[256];
-  int n = snprintf(path, sizeof(path), "%s/.config/uictl/clients", home);
-  if (n < 0 || (size_t)n >= sizeof(path))
-    return;
+  snprintf(path, sizeof(path), "%s/clients", g_cfg_path);
 
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  int fd = config_openat("clients");
   if (fd < 0) {
     if (errno != ENOENT)
       perror("uictld: open client registry");
@@ -395,11 +472,9 @@ static void load_client_registry(void) {
   }
 
   struct stat st;
-  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
-      (st.st_mode & 0077)) {
-    fprintf(stderr, "uictld: %s must be a regular file owned by this uid "
-                    "with no group/world bits — ignoring it\n",
-            path);
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || !cfg_stat_ok(&st)) {
+    fprintf(stderr, "uictld: %s must be a regular file %s — ignoring it\n",
+            path, cfg_rule());
     close(fd);
     return;
   }
@@ -636,7 +711,7 @@ static void load_client_registry(void) {
      deny-list   static, in the platform layer, destructive keys. Cannot
                  be overridden by configuration — that is the point of it
                  being static.
-     allowlist   this. Per-user, from ~/.config/uictl/policy. Absent,
+     allowlist   this. From the `policy` file (config root, M12). Absent,
                  empty, or unreadable means **no keys at all**.
 
    Strict by choice (user's call, 2026-08-16). "Absent file means the
@@ -694,7 +769,7 @@ static int parse_key_range(const char *tok, unsigned *lo, unsigned *hi) {
   return 0;
 }
 
-/* Read ~/.config/uictl/policy: one keycode or `lo-hi` range per line,
+/* Read the `policy` file: one keycode or `lo-hi` range per line,
    `#` comments, blanks ignored. Same ownership posture as the audit log
    and the client registry — this file decides what may be typed into the
    user's session, so another user being able to write it would be the
@@ -704,15 +779,10 @@ static int parse_key_range(const char *tok, unsigned *lo, unsigned *hi) {
    reason: policy that changes mid-session is policy nobody can audit
    afterwards. */
 static void load_key_policy(void) {
-  const char *home = getenv("HOME");
   char path[256];
-  if (!home)
-    return;
-  int n = snprintf(path, sizeof(path), "%s/.config/uictl/policy", home);
-  if (n < 0 || (size_t)n >= sizeof(path))
-    return;
+  snprintf(path, sizeof(path), "%s/policy", g_cfg_path);
 
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  int fd = config_openat("policy");
   if (fd < 0) {
     if (errno != ENOENT)
       perror("uictld: open key policy");
@@ -724,14 +794,13 @@ static void load_key_policy(void) {
   }
 
   struct stat st;
-  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
-      (st.st_mode & 0077)) {
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || !cfg_stat_ok(&st)) {
     /* Ignored entirely, not partially honoured — and under default-deny
        that means no keys, which is the safe direction to fail. */
     fprintf(stderr,
-            "uictld: %s must be a regular file owned by this uid with no "
-            "group/world bits — ignoring it, ALL key injection refused\n",
-            path);
+            "uictld: %s must be a regular file %s — ignoring it, ALL key "
+            "injection refused\n",
+            path, cfg_rule());
     close(fd);
     return;
   }
@@ -826,7 +895,7 @@ static void load_key_policy(void) {
 
    Presets are built from the key groups in the platform layer, so this
    file never names a key. Custom profiles are files in
-   ~/.config/uictl/policy.d/NAME. Everything is loaded once at startup,
+   policy.d/NAME in the config root. Everything is loaded once at startup,
    like the rest of the policy: a profile that changes mid-session is
    policy nobody can audit afterwards. */
 #define GROUP_BIT(g) (1u << (g))
@@ -1034,7 +1103,7 @@ static int profile_operand(unsigned char *bits, int set, const char *tok) {
   return 0;
 }
 
-/* Load ~/.config/uictl/policy.d/NAME into profiles[]. Lines:
+/* Load policy.d/NAME (config root) into profiles[]. Lines:
 
      # comment
      include PRESET        start from a built-in preset
@@ -1052,22 +1121,16 @@ static int profile_operand(unsigned char *bits, int set, const char *tok) {
    and every client that named it is dropped from the registry. Same
    all-or-nothing the registry already applies to its own tokens. */
 static int profile_load_file(const char *name, int line_no) {
-  const char *home = getenv("HOME");
-  char path[256];
-  if (!home) {
-    fprintf(stderr, "uictld: client registry line %d: keys=%s needs HOME\n",
-            line_no, name);
-    return -1;
-  }
-  int n = snprintf(path, sizeof(path), "%s/.config/uictl/policy.d/%s", home,
-                   name);
-  if (n < 0 || (size_t)n >= sizeof(path)) {
+  char rel[128], path[384];
+  int n = snprintf(rel, sizeof(rel), "policy.d/%s", name);
+  if (n < 0 || (size_t)n >= sizeof(rel)) {
     fprintf(stderr, "uictld: client registry line %d: profile path too long\n",
             line_no);
     return -1;
   }
+  snprintf(path, sizeof(path), "%s/%s", g_cfg_path, rel);
 
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  int fd = config_openat(rel);
   if (fd < 0) {
     fprintf(stderr,
             "uictld: client registry line %d: no profile `%s` (not a preset, "
@@ -1076,12 +1139,11 @@ static int profile_load_file(const char *name, int line_no) {
     return -1;
   }
   struct stat st;
-  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
-      (st.st_mode & 0077)) {
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || !cfg_stat_ok(&st)) {
     fprintf(stderr,
-            "uictld: %s must be a regular file owned by this uid with no "
-            "group/world bits — dropping the entry that names it\n",
-            path);
+            "uictld: %s must be a regular file %s — dropping the entry that "
+            "names it\n",
+            path, cfg_rule());
     close(fd);
     return -1;
   }
@@ -3375,7 +3437,7 @@ static void conn_handle_frame(int epfd, struct conn *c, const struct uinput_devs
        kernel's keycode space, which is why the held bitset was sized
        0..KEY_MAX rather than 0..(number of keys).
 
-       What is NOT reused is the allowlist. ~/.config/uictl/policy is a
+       What is NOT reused is the allowlist. The `policy` file is a
        list of *keycodes* a user opted into, and requiring `272` in it
        before a client may click would be a default-deny with no upside:
        the pointer is not a destructive surface the way KEY_POWER is, a
@@ -4847,6 +4909,15 @@ int main(void) {
     }
   }
 
+  /* Before the first accept, so no connection can be classified against
+     a half-loaded registry. And before the device, so that what the daemon
+     makes of its configuration can be checked on a machine where it may
+     not create input devices (tests/test_m12_config.py). */
+  config_open();
+  load_client_registry();
+  load_key_policy();
+  config_close();
+
   uint32_t hal_caps = 0;
   struct uinput_devs devices = {-1, -1};
   const struct uinput_devs *devs = &devices;
@@ -4947,10 +5018,6 @@ int main(void) {
   epoll_ctl(epfd, EPOLL_CTL_ADD, tfd, &ev);
 
   conn_table_init(); /* fd = -1 in every slot; 0 would alias stdin */
-  /* Before the first accept, so no connection can be classified against
-     a half-loaded registry. */
-  load_client_registry();
-  load_key_policy();
 
   printf("uictld: listening on %s\n", path);
   fflush(stdout);
