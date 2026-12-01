@@ -172,6 +172,17 @@ def remove_tree(root):
     shutil.rmtree(root)
 
 
+def hide_etc_uictl(upper):
+    """Make the overlay hide /etc/uictl. `rm -rf` inside the namespace
+    cannot: it removes the children first, which needs a copy-up of a
+    directory whose owner (real root) is not mapped. An xattr whiteout
+    placed before the mount needs no copy-up (overlayfs `userxattr`,
+    Linux 6.7+)."""
+    open(os.path.join(upper, "uictl"), "w").close()
+    os.setxattr(os.path.join(upper, "uictl"), "user.overlay.whiteout", b"y")
+    os.setxattr(upper, "user.overlay.opaque", b"x")
+
+
 def wrap(cmd, name, root):
     """cmd as is, or inside a user+mount namespace that hides /etc/uictl."""
     if not SANDBOX or name in UNWRAPPED:
@@ -179,13 +190,13 @@ def wrap(cmd, name, root):
     ov = tempfile.mkdtemp(prefix="ov-", dir=root)
     os.makedirs(os.path.join(ov, "up"))
     os.makedirs(os.path.join(ov, "work"))
+    hide_etc_uictl(os.path.join(ov, "up"))
     # Mount as uid 0 (mount(8) refuses otherwise), then map back to the
     # real uid before exec: as uid 0 the daemon would log every peer as
     # uid=0, which is exactly what test_m36_hello's forgery check looks for.
     script = ("set -e\n"
-              "mount -t overlay overlay -o lowerdir=/etc,upperdir=%(o)s/up,"
-              "workdir=%(o)s/work /etc\n"
-              "rm -rf /etc/uictl\n"
+              "mount -t overlay overlay -o userxattr,lowerdir=/etc,"
+              "upperdir=%(o)s/up,workdir=%(o)s/work /etc\n"
               "exec unshare --map-user=%(u)d --map-group=%(g)d \"$@\"\n"
               % {"o": ov, "u": os.getuid(), "g": os.getgid()})
     return ["unshare", "-rm", "sh", "-c", script, "sh"] + cmd

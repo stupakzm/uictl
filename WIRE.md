@@ -156,6 +156,13 @@ and on `audit.log`, and refuses to start if either is loose. The
 directory holds the lock and the audit log, and an audit log another
 user can write is not an audit log.
 
+When `UICTL_STATE_DIR` is set, that directory is used instead of
+`~/.local/state/uictl/`, as given and never created, under the same
+owner and mode rule. The system unit (§3.8) sets it to
+`/var/lib/uictl/UID`. The daemon does **not** read systemd's
+`$STATE_DIRECTORY`: any unit that starts it may set that for its own
+purposes.
+
 ## 1.5 Byte order
 
 **Little-endian, always.** Every multi-byte field in this document is
@@ -662,6 +669,35 @@ post-handshake answer.
 probe and a handshake are how a client finds out it is being limited;
 charging them would mean a throttled client cannot ask why. This is the
 same principle that makes every *release* free — §6.3.
+
+## 3.8 Where the registry and policy live
+
+Every `~/.config/uictl/NAME` in this document (`clients`, `policy`,
+`policy.d/NAME`) means **`<config root>/NAME`**, where the config root is
+chosen once, at startup:
+
+- **`/etc/uictl`, whenever it exists.** It MUST be a directory (not a
+  symlink) owned by root with no group or world write, and so MUST every
+  file read from it (`0644` is the intended mode: nothing in it is
+  secret). There is **no fallback**: an `/etc/uictl` that fails these
+  checks means no configuration at all (every client `untrusted`, no
+  keys), never "use the per-user files instead".
+- **`~/.config/uictl` otherwise**, under the per-user rule: files owned by
+  the daemon's uid with no group or world bits. The daemon says at
+  startup that this root is policy, not a boundary, because every process
+  of that uid can edit it.
+
+With `/etc/uictl` present the daemon MUST also hold the group `uictl`
+(as its effective or a supplementary group) and refuses to start without
+it. `/dev/uinput` belongs to that group, no user is in it, and the
+system template unit `uictld@UID.service` grants it with
+`SupplementaryGroups=uictl`. A daemon lacking the group got the device
+some other way, so it would not be the boundary `/etc/uictl` promises.
+
+Nothing on the wire changes. The socket is still `$XDG_RUNTIME_DIR/
+uictld.sock`, owned by the user, mode `0600`, and the daemon still runs
+as the user's uid, so §1.2's peer-uid rule reads the same under both
+roots.
 
 ---
 

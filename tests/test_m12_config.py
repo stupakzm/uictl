@@ -80,6 +80,17 @@ GROUP_SUPPLEMENTARY = "root:x:0:\nuictl:x:65534:\n"
 GROUP_NONE = "root:x:0:\n"
 
 
+def hide_etc_uictl(upper):
+    """Make the overlay hide /etc/uictl. `rm -rf` inside the namespace
+    cannot: it removes the children first, which needs a copy-up of a
+    directory whose owner (real root) is not mapped. An xattr whiteout
+    placed before the mount needs no copy-up (overlayfs `userxattr`,
+    Linux 6.7+)."""
+    open(os.path.join(upper, "uictl"), "w").close()
+    os.setxattr(os.path.join(upper, "uictl"), "user.overlay.whiteout", b"y")
+    os.setxattr(upper, "user.overlay.opaque", b"x")
+
+
 def run(tag, etc, group=GROUP_OK, env=None, after=None):
     """Start a daemon with per-user config always present and /etc/uictl
     staged by `etc(root)` (a function that fills root/uictl, or None for
@@ -101,15 +112,16 @@ def run(tag, etc, group=GROUP_OK, env=None, after=None):
         write(os.path.join(stage, "group"), group, 0o644)
         for d in ("up", "work"):
             os.makedirs(os.path.join(root, d))
-        # rm first: hides a real /etc/uictl behind an overlay whiteout, so
-        # this suite means the same thing before and after `make install`.
+        # Hides a real /etc/uictl, so this suite means the same thing
+        # before and after `make install`.
+        hide_etc_uictl(os.path.join(root, "up"))
         script = (
             "set -e\n"
-            "mount -t overlay overlay -o lowerdir=/etc,upperdir=%(r)s/up,"
-            "workdir=%(r)s/work /etc\n"
+            "mount -t overlay overlay -o userxattr,lowerdir=/etc,"
+            "upperdir=%(r)s/up,workdir=%(r)s/work /etc\n"
             # rm, not overwrite: writing a file the overlay has to copy up
             # fails here, since its real owner is not mapped.
-            "rm -rf /etc/uictl /etc/uictl.real /etc/group\n"
+            "rm -f /etc/group\n"
             "cp -a %(r)s/stage/. /etc/\n"
             "mount --bind /dev/null /dev/uinput\n"
             "exec \"$0\"\n" % {"r": root})
