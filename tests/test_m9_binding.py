@@ -109,6 +109,9 @@ def user_code(home):
 
 
 def traced():
+    # In a user namespace of its own, which makes the parent privileged over
+    # this child: kernel.yama.ptrace_scope=2 refuses any other tracer.
+    os.unshare(os.CLONE_NEWUSER)
     return ctypes.CDLL(None).ptrace(PTRACE_TRACEME, 0, None, None)
 
 
