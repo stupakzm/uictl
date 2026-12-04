@@ -57,9 +57,9 @@ SUITES = [
     ("test_m4_evkey.py",         "shared", "device keybits vs advertised capabilities"),
     ("test_m4_wire.py",          "shared", "OP_KEY_TAP as a client sees it; deny-list on the wire"),
     ("test_mlib_lib.py",         "shared", "libuictl: no replay, visible reconnect, local validation"),
-    ("test_mlib_proto_json.py",  "shared", "proto.json: generated, current, and true to daemon + vectors"),
 
     ("test_wire9_vectors.py",    "own",    "WIRE.md 9: the vectors match the header AND the daemon"),
+    ("test_mlib_proto_json.py",  "own",    "proto.json: generated, current, and true to daemon + vectors"),
     ("test_m36_version.py",      "own",    "version range intersection, pinned after HELLO"),
     ("test_m36_identity.py",     "own",    "client registry -> class; source_tag is audit-only"),
     ("test_m37_sigusr1.py",      "own",    "connection table dump is metadata only"),

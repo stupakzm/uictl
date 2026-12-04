@@ -22,7 +22,7 @@ opinion:
   the file        what is committed for consumers who will never build
                   any of the above
 
-Shared mode: needs a running daemon for PD.
+PD starts its own daemon (tests/null_daemon.py), never the installed one.
 
 PA  the committed proto.json is exactly what the generator emits.
 PB  it is valid JSON with the structure a consumer can rely on: unique
@@ -39,10 +39,11 @@ PE  the confirmable flag is exactly "touches the device and is not a
 import json, os, re, socket, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import null_daemon
 REPO = os.path.dirname(HERE)
 JSON_PATH = os.path.join(REPO, "proto.json")
 WIRE = os.path.join(REPO, "WIRE.md")
-SOCK = os.path.join(os.environ["XDG_RUNTIME_DIR"], "uictld.sock")
 HDR = "<HHIII"
 HDR_SIZE = struct.calcsize(HDR)
 CLASSES = {"ok", "terminal", "fixable", "retryable", "client_bug",
@@ -55,11 +56,6 @@ def fail(msg):
     global ok
     ok = False
     print("FAIL: " + msg)
-
-
-def skip(msg):
-    print("SKIP: " + msg)
-    sys.exit(0)
 
 
 # ---- PA: the file is what the generator prints ------------------------
@@ -154,15 +150,9 @@ else:
 
 # ---- PD: the daemon's advertised set ----------------------------------
 
-if not os.path.exists(SOCK):
-    skip("no daemon at %s (PD is shared-mode)" % SOCK)
-
-try:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(5)
-    s.connect(SOCK)
-except OSError as e:
-    skip("cannot reach the daemon: %s" % e)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5)
+s.connect(null_daemon.start())
 
 payload = struct.pack("<HH", 1, 1) + b"schema".ljust(32, b"\0")
 s.sendall(struct.pack(HDR, 1, by_name["HELLO"]["value"], 1, 1,

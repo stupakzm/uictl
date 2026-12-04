@@ -98,14 +98,10 @@ jobs:
             LDFLAGS="-fsanitize=address,undefined"
       - name: the spec-vs-code suites, which need no device
         # These two check the document against the header and the daemon
-        # against the document. The first starts its own daemon with no
-        # device; the second skips that part when nothing is listening,
-        # which is exactly the CI case.
+        # against the document, each on its own daemon with no device.
         env:
-          XDG_RUNTIME_DIR: /tmp/xdg
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
           python3 tests/test_wire9_vectors.py
           python3 tests/test_mlib_proto_json.py
 
