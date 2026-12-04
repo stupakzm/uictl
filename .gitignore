@@ -1,6 +1,7 @@
 uictl
 uictld
 uictl-confirm
+uictl-doctor
 *.o
 *.md
 compile_flags.txt

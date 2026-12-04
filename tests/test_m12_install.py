@@ -72,7 +72,8 @@ def main(stage):
 
     # IA
     for rel, mode in (("usr/libexec/uictld", 0o711), ("usr/bin/uictl", 0o755),
-                      ("usr/bin/uictl-confirm", 0o755)):
+                      ("usr/bin/uictl-confirm", 0o755),
+                      ("usr/bin/uictl-doctor", 0o755)):
         m = stat.S_IMODE(os.stat(os.path.join(stage, rel)).st_mode)
         if m != mode:
             fail("IA: %s is %o, want %o" % (rel, m, mode))

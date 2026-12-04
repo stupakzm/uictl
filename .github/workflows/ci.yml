@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y binutils
           fail=0
-          for b in uictld uictl uictl-confirm; do
+          for b in uictld uictl uictl-confirm uictl-doctor; do
             echo "== $b"
             readelf -d "$b" | grep -q 'BIND_NOW' || { echo "  no BIND_NOW"; fail=1; }
             readelf -h "$b" | grep -q 'DYN (' || { echo "  not PIE"; fail=1; }

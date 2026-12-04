@@ -111,6 +111,11 @@ and `full`; for anything else, write a profile of your own in
 restart `uictld` after editing them. The pointer is not governed by either.
 WIRE.md §5B.0.1 has the full rules.
 
+`uictl-doctor` checks the result: what each client may do, which lines
+the daemon drops and why, and whether the running daemon is confined and
+up to date with the files. It changes nothing and exits 1 if it finds a
+problem.
+
 ## The protocol is the deliverable
 
 **[`WIRE.md`](WIRE.md) is the normative specification** — framing,
@@ -139,7 +144,8 @@ reconnect visible to its caller — see `src/lib/uictl.h`.
 | `src/lib/` | `libuictl` |
 | `src/uictl.c` | the CLI, and the library's first consumer |
 | `src/uictl-confirm.c` | the human-in-the-loop prompter |
-| `tests/` | 33 suites; `python3 tests/run_all.py` |
+| `src/uictl-doctor.c` | reports what is wrong with a setup |
+| `tests/` | 34 suites; `python3 tests/run_all.py` |
 | `fuzz/` | libFuzzer harness over the real frame path |
 | `systemd/`, `udev/`, `apparmor/`, `packaging/` | deployment |
 

@@ -4,12 +4,13 @@ override CFLAGS += -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
 	-fPIE -Wall -Wextra -Wconversion -g -std=c11 -D_GNU_SOURCE
 override LDFLAGS += -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack
 
-# Three binaries now, not two. The daemon and the CLI have different
-# threat profiles (plan.md), and uictl-confirm has a third: it is the
-# only client the daemon ever pushes to, and it is the piece a human
-# looks at. Same flags for all three -- a helper compiled without the
-# hardening block would be the soft target.
-all: uictl uictld uictl-confirm
+# Separate binaries, not one with modes. The daemon and the CLI have
+# different threat profiles (plan.md), and uictl-confirm has a third: it
+# is the only client the daemon ever pushes to, and it is the piece a
+# human looks at. uictl-doctor only reads configuration and /proc. Same
+# flags for all -- a helper compiled without the hardening block would be
+# the soft target.
+all: uictl uictld uictl-confirm uictl-doctor
 
 UICTLD_SRCS = src/uictld.c src/platform/uinput.c
 UICTLD_HDRS = src/proto.h src/platform/uinput.h
@@ -25,6 +26,10 @@ uictl: src/uictl.c libuictl.a $(LIB_HDRS)
 
 uictl-confirm: src/uictl-confirm.c src/proto.h
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+# Includes src/uictld.c for the daemon's own config loader.
+uictl-doctor: src/uictl-doctor.c $(UICTLD_SRCS) $(UICTLD_HDRS)
+	$(CC) $(CFLAGS) $< src/platform/uinput.c -o $@ $(LDFLAGS)
 
 uictld:	$(UICTLD_SRCS) $(UICTLD_HDRS)
 	$(CC) $(CFLAGS) $(UICTLD_SRCS) -o $@ $(LDFLAGS)
@@ -103,6 +108,7 @@ install: all lib proto.json vectors.json
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(bindir)
 	$(INSTALL) -m 0755 uictl $(DESTDIR)$(bindir)/uictl
 	$(INSTALL) -m 0755 uictl-confirm $(DESTDIR)$(bindir)/uictl-confirm
+	$(INSTALL) -m 0755 uictl-doctor $(DESTDIR)$(bindir)/uictl-doctor
 	$(INSTALL) -d -m 0755 $(DESTDIR)$(libdir)
 	$(INSTALL) -m 0644 libuictl.a $(DESTDIR)$(libdir)/libuictl.a
 	$(INSTALL) -m 0755 libuictl.so $(DESTDIR)$(libdir)/libuictl.so
@@ -147,7 +153,8 @@ install: all lib proto.json vectors.json
 
 uninstall:
 	rm -f $(DESTDIR)$(libexecdir)/uictld
-	rm -f $(DESTDIR)$(bindir)/uictl $(DESTDIR)$(bindir)/uictl-confirm
+	rm -f $(DESTDIR)$(bindir)/uictl $(DESTDIR)$(bindir)/uictl-confirm \
+	  $(DESTDIR)$(bindir)/uictl-doctor
 	rm -f $(DESTDIR)$(libdir)/libuictl.a $(DESTDIR)$(libdir)/libuictl.so
 	rm -f $(DESTDIR)$(libdir)/pkgconfig/uictl.pc
 	rm -f $(DESTDIR)$(includedir)/uictl/uictl.h
@@ -272,6 +279,6 @@ gen-vectors: tests/gen_vectors.c src/proto.h
 .PHONY: all clean lib gen-vectors groups-check install uninstall \
 	 install-user uninstall-user fuzz fuzz-corpus analyze
 clean:
-	rm -f uictl uictld uictl-confirm gen-vectors groups-check \
+	rm -f uictl uictld uictl-confirm uictl-doctor gen-vectors groups-check \
 	  libuictl.a libuictl.so src/lib/libuictl.o lib-smoke \
 	  gen-proto-json gen-vectors-json fuzz-frame fuzz-frame-repro

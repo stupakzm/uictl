@@ -1,6 +1,7 @@
 usr/libexec/uictld
 usr/bin/uictl
 usr/bin/uictl-confirm
+usr/bin/uictl-doctor
 usr/lib/systemd/system/uictld@.socket
 usr/lib/systemd/system/uictld@.service
 usr/lib/udev/rules.d/90-uictl.rules

@@ -554,8 +554,9 @@ static void config_open_policy_d(void) {
   g_cfg_pdfd = fd;
 }
 
-/* Returns -1 when the daemon must not start. */
-static int config_open(void) {
+/* Returns -1 when the daemon must not start. `serving` is 0 only for
+   uictl-doctor, which reads the configuration without the device group. */
+static int config_open(int serving) {
   int fd = open(SYS_CONFIG_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd >= 0 || errno != ENOENT) {
     /* /etc/uictl is the half of the install that root did; the system
@@ -566,7 +567,7 @@ static int config_open(void) {
        hand or an unfinished install, and serving anyway would present the
        boundary as real when it is not. */
     const struct group *gr = getgrnam(SYS_GROUP);
-    int member = gr ? have_group(gr->gr_gid) : 0;
+    int member = !serving ? 1 : gr ? have_group(gr->gr_gid) : 0;
     if (member < 0) {
       perror("uictld: getgroups");
       if (fd >= 0)
@@ -5147,7 +5148,7 @@ int main(void) {
      system unit's daemon locks in another state dir anyway. A refused copy
      that unlinked first left the system socket unit listening on an inode
      nothing can reach. */
-  if (config_open() < 0) {
+  if (config_open(1) < 0) {
     close(audit_fd);
     close(lockfd);
     close(sfd);

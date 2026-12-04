@@ -67,6 +67,7 @@ getent group uictl >/dev/null || groupadd -r uictl
 %attr(0711,root,root) %{_libexecdir}/uictld
 %{_bindir}/uictl
 %{_bindir}/uictl-confirm
+%{_bindir}/uictl-doctor
 %{_unitdir}/uictld@.socket
 %{_unitdir}/uictld@.service
 %{_udevrulesdir}/90-uictl.rules

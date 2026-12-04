@@ -41,11 +41,11 @@ import uictl_expect             # is invoked as tests/run_all.py, so it does not
 REPO = os.path.dirname(HERE)
 
 SANDBOX = os.path.lexists("/etc/uictl")
-# Run as they are even after the install: the first two stage /etc
-# themselves, and the third looks at /proc ownership, which a user
+# Run as they are even after the install: config, install and doctor stage
+# /etc themselves, and dumpable looks at /proc ownership, which a user
 # namespace makes meaningless.
 UNWRAPPED = {"test_m12_config.py", "test_m12_install.py",
-             "test_m12_dumpable.py"}
+             "test_m12_dumpable.py", "test_m17_doctor.py"}
 
 # (suite, mode, what this suite is the evidence for)
 SUITES = [
@@ -82,6 +82,7 @@ SUITES = [
     ("test_m12_config.py",       "own",    "M12: /etc/uictl wins when present, with no per-user fallback"),
     ("test_m12_dumpable.py",     "own",    "M12: the daemon makes itself non-dumpable"),
     ("test_m12_install.py",      "own",    "M12: the boundary install stages what packaging lists"),
+    ("test_m17_doctor.py",       "own",    "M17: uictl-doctor reports each problem, and nothing when clean"),
     ("test_m9_binding.py",       "own",    "M9: exe= binds a name to one binary, fails closed"),
 ]
 
@@ -115,6 +116,7 @@ MATRIX = [
     ("config root (M12)",         "test_m12_config.py"),
     ("non-dumpable (M12)",        "test_m12_dumpable.py"),
     ("boundary install (M12)",    "test_m12_install.py"),
+    ("doctor (M17)",              "test_m17_doctor.py"),
     ("binary binding (M9)",       "test_m9_binding.py"),
 ]
 
