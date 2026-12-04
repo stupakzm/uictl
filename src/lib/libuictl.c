@@ -779,10 +779,12 @@ enum uictl_class uictl_result_class(uint16_t result) {
 const char *uictl_result_hint(uint16_t result) {
   switch (result) {
   case ERR_KEY_NOT_ALLOWED:
-    return "add the keycode to ~/.config/uictl/policy and restart uictld";
+    return "add the keycode to /etc/uictl/policy (~/.config/uictl/policy if "
+           "there is no /etc/uictl) and restart uictld";
   case ERR_KEY_NOT_IN_PROFILE:
     return "this client's key profile excludes the keycode: change keys= on "
-           "its line in ~/.config/uictl/clients, then restart uictld";
+           "its line in /etc/uictl/clients (~/.config/uictl/clients if there "
+           "is no /etc/uictl), then restart uictld";
   case ERR_KEY_DENYLISTED:
     return "this key is refused by the daemon and no configuration "
            "changes that";

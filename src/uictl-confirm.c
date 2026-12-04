@@ -187,8 +187,10 @@ int main(int argc, char **argv) {
             "carries the\n"
             "        `confirmer` role, and only one at a time\n"
             "  fix:  add a line `%s untrusted confirmer` to "
-            "~/.config/uictl/clients\n"
-            "        (mode 0600) and restart uictld. check `kill -USR1 "
+            "/etc/uictl/clients\n"
+            "        (~/.config/uictl/clients if there is no /etc/uictl) and "
+            "restart\n"
+            "        uictld. check `kill -USR1 "
             "$(pgrep -x uictld)`\n"
             "        for whether one is already subscribed.\n",
             result, name);

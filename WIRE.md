@@ -776,9 +776,9 @@ abandoned a condition that clears in milliseconds.
 
 **fixable** — retrying identically fails, but a stated change to local
 configuration makes it work. The client SHOULD say what the change is.
-`ERR_KEY_NOT_ALLOWED` ("add the keycode to `~/.config/uictl/policy` and
-restart the daemon"), `ERR_KEY_NOT_IN_PROFILE` ("change this client's `keys=`
-in `~/.config/uictl/clients` and restart the daemon"),
+`ERR_KEY_NOT_ALLOWED` ("add the keycode to the daemon's `policy` file,
+§3.8, and restart it"), `ERR_KEY_NOT_IN_PROFILE` ("change this client's `keys=`
+in the `clients` file and restart the daemon"),
 `ERR_CONFIRM_UNAVAILABLE` ("run `uictl-confirm`").
 
 **retryable** — the daemon is momentarily out of room, or another

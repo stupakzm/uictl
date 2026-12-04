@@ -28,7 +28,7 @@
 #include <unistd.h>
 
 /* The name this CLI announces at HELLO. Looked up in
-   ~/.config/uictl/clients to pick the class and roles for the
+   the daemon's `clients` file to pick the class and roles for the
    connection (WIRE.md §3.5). */
 #define CLI_NAME "uictl"
 
@@ -86,6 +86,19 @@ static const char *result_name(uint16_t r) {
   }
 }
 
+/* Where the daemon reads `clients` and `policy`, and how those files must
+   be made (WIRE.md §3.8). A root-owned 0600 file under /etc/uictl could not
+   be read by the daemon, so the two go together. */
+static int system_config(void) { return access("/etc/uictl", F_OK) == 0; }
+
+static const char *config_dir(void) {
+  return system_config() ? "/etc/uictl" : "~/.config/uictl";
+}
+
+static const char *config_mode(void) {
+  return system_config() ? "as root, mode 0644" : "mode 0600";
+}
+
 /* What to DO about a result code.
 
    A refusal that only says "denied" leaves the user to guess whether
@@ -116,30 +129,30 @@ static void explain(uint16_t result, long detail) {
     break;
   case UICTL_RES_KEY_NOT_ALLOWED:
     fprintf(stderr,
-            "  why:  keycode %ld is not listed in ~/.config/uictl/policy\n"
-            "  fix:  add a line `%ld` to that file (create it mode 0600), "
-            "then restart uictld.\n"
+            "  why:  keycode %ld is not listed in %s/policy\n"
+            "  fix:  add a line `%ld` to that file (%s), then restart "
+            "uictld.\n"
             "        ranges work too: `183-194`. an absent or empty policy "
             "file means\n"
             "        NO keys at all — that is deliberate default-deny, not "
             "a bug.\n",
-            detail, detail);
+            detail, config_dir(), detail, config_mode());
     break;
   case UICTL_RES_KEY_NOT_IN_PROFILE:
     fprintf(stderr,
-            "  why:  keycode %ld is allowed by ~/.config/uictl/policy, but "
+            "  why:  keycode %ld is allowed by %s/policy, but "
             "this client's\n"
             "        key profile does not include it. a client with no "
             "`keys=` gets the\n"
             "        `none` profile: no keys at all. that is deliberate "
             "default-deny.\n"
             "  fix:  add `keys=PROFILE` to this client's line in "
-            "~/.config/uictl/clients,\n"
+            "%s/clients,\n"
             "        e.g. `keys=text`, `keys=no-fkeys` or `keys=full`, then "
             "restart uictld.\n"
             "        a profile can only narrow the policy file, never "
             "widen it.\n",
-            detail);
+            detail, config_dir(), config_dir());
     break;
   case UICTL_RES_DENIED_BY_POLICY:
     /* Three different situations share this code, and the advice has to
@@ -150,14 +163,15 @@ static void explain(uint16_t result, long detail) {
             "  why:  the daemon refused this peer. one of:\n"
             "        - you are not the uid that started uictld\n"
             "        - the client name is bound to a specific binary in\n"
-            "          ~/.config/uictl/clients (`exe=`) and this program "
+            "          %s/clients (`exe=`) and this program "
             "is not it\n"
             "        - a second HELLO was sent on one connection (client "
             "bug)\n"
             "  fix:  uictld's stderr names which. check `id` against "
             "`pgrep -a uictld`,\n"
             "        and check any `exe=` on this name against `readlink "
-            "/proc/self/exe`.\n");
+            "/proc/self/exe`.\n",
+            config_dir());
     break;
   case UICTL_RES_HANDSHAKE_REQUIRED:
     fprintf(stderr,
@@ -176,10 +190,11 @@ static void explain(uint16_t result, long detail) {
             "standard,\n"
             "        100/s interactive. to get a higher class, add a line "
             "like\n"
-            "        `myclient interactive` to ~/.config/uictl/clients "
-            "(mode 0600),\n"
+            "        `myclient interactive` to %s/clients "
+            "(%s),\n"
             "        restart uictld, and have the client send that name in "
-            "its HELLO.\n");
+            "its HELLO.\n",
+            config_dir(), config_mode());
     break;
   case UICTL_RES_BUSY:
     fprintf(stderr,
@@ -255,10 +270,11 @@ static void explain(uint16_t result, long detail) {
             "        wait for a human — and no confirmer is subscribed\n"
             "  fix:  run `uictl-confirm NAME` in a terminal, where NAME has "
             "the\n"
-            "        `confirmer` role in ~/.config/uictl/clients. it fails "
+            "        `confirmer` role in %s/clients. it fails "
             "closed on\n"
             "        purpose: no prompter means no approval, not automatic "
-            "approval.\n");
+            "approval.\n",
+            config_dir());
     break;
   case UICTL_RES_CONFIRM_DENIED:
     fprintf(stderr, "  why:  a human was asked and said no\n"
@@ -278,10 +294,11 @@ static void explain(uint16_t result, long detail) {
             "`confirmer`\n"
             "        role may subscribe, and only one at a time\n"
             "  fix:  add `NAME untrusted confirmer` to "
-            "~/.config/uictl/clients (mode\n"
-            "        0600) and restart uictld. `kill -USR1 $(pgrep -x "
+            "%s/clients\n"
+            "        (%s) and restart uictld. `kill -USR1 $(pgrep -x "
             "uictld)` shows\n"
-            "        whether one is already subscribed.\n");
+            "        whether one is already subscribed.\n",
+            config_dir(), config_mode());
     break;
   case UICTL_RES_TOO_MANY_HELD:
     fprintf(stderr,

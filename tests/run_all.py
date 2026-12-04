@@ -60,6 +60,7 @@ SUITES = [
 
     ("test_wire9_vectors.py",    "own",    "WIRE.md 9: the vectors match the header AND the daemon"),
     ("test_mlib_proto_json.py",  "own",    "proto.json: generated, current, and true to daemon + vectors"),
+    ("test_cli_advice.py",       "own",    "uictl names the config files the daemon really reads"),
     ("test_m36_version.py",      "own",    "version range intersection, pinned after HELLO"),
     ("test_m36_identity.py",     "own",    "client registry -> class; source_tag is audit-only"),
     ("test_m37_sigusr1.py",      "own",    "connection table dump is metadata only"),

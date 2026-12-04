@@ -260,7 +260,7 @@
     {"name": "ERR_BUSY", "value": 7, "class": "retryable", "hint": "the daemon is momentarily full; retry shortly"},
     {"name": "ERR_HANDSHAKE_REQUIRED", "value": 8, "class": "correctable", "hint": "call uictl_hello() on this connection, then retry"},
     {"name": "ERR_KEY_DENYLISTED", "value": 9, "class": "terminal", "hint": "this key is refused by the daemon and no configuration changes that"},
-    {"name": "ERR_KEY_NOT_ALLOWED", "value": 10, "class": "fixable", "hint": "add the keycode to ~/.config/uictl/policy and restart uictld"},
+    {"name": "ERR_KEY_NOT_ALLOWED", "value": 10, "class": "fixable", "hint": "add the keycode to /etc/uictl/policy (~/.config/uictl/policy if there is no /etc/uictl) and restart uictld"},
     {"name": "ERR_RATE_LIMITED", "value": 11, "class": "retryable", "hint": "slow down; this is a pacing problem, not a retry problem"},
     {"name": "ERR_KEY_ALREADY_HELD", "value": 12, "class": "client_bug", "hint": "reconcile your own held set before retrying"},
     {"name": "ERR_KEY_HELD_BY_OTHER", "value": 13, "class": "retryable", "hint": "another connection is mid-gesture; back off"},
@@ -270,7 +270,7 @@
     {"name": "ERR_CONFIRM_DENIED", "value": 17, "class": "terminal", "hint": "a person refused this request"},
     {"name": "ERR_CONFIRM_TIMEOUT", "value": 18, "class": "retryable", "hint": "nobody answered; assume the user is away from the keyboard"},
     {"name": "ERR_NOT_CONFIRMER", "value": 19, "class": "terminal", "hint": ""},
-    {"name": "ERR_KEY_NOT_IN_PROFILE", "value": 20, "class": "fixable", "hint": "this client's key profile excludes the keycode: change keys= on its line in ~/.config/uictl/clients, then restart uictld"}
+    {"name": "ERR_KEY_NOT_IN_PROFILE", "value": 20, "class": "fixable", "hint": "this client's key profile excludes the keycode: change keys= on its line in /etc/uictl/clients (~/.config/uictl/clients if there is no /etc/uictl), then restart uictld"}
   ],
   "device_caps": [
     {"name": "POINTER_ABS", "bit": 1},

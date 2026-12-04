@@ -145,7 +145,7 @@ reconnect visible to its caller — see `src/lib/uictl.h`.
 | `src/uictl.c` | the CLI, and the library's first consumer |
 | `src/uictl-confirm.c` | the human-in-the-loop prompter |
 | `src/uictl-doctor.c` | reports what is wrong with a setup |
-| `tests/` | 34 suites; `python3 tests/run_all.py` |
+| `tests/` | 35 suites; `python3 tests/run_all.py` |
 | `fuzz/` | libFuzzer harness over the real frame path |
 | `systemd/`, `udev/`, `apparmor/`, `packaging/` | deployment |
 
