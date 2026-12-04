@@ -110,6 +110,10 @@ def main(stage):
             for l in (r.stdout + r.stderr).splitlines():
                 if "/usr/libexec/uictld is not executable" in l:
                     continue
+                # verify also loads the machine's own units and reports
+                # on those, by path.
+                if l.startswith("/") and not l.startswith(v + "/"):
+                    continue
                 fail("IC: systemd-analyze verify: " + l)
         finally:
             shutil.rmtree(v)

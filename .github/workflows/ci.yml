@@ -70,7 +70,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: the systemd units parse, and the socket is not world-writable
         run: |
-          systemd-analyze --user verify systemd/uictld.socket systemd/uictld.service
+          # As installed: the shipped ExecStart is a path on one machine.
+          make install-user USER_UNIT_DIR="$PWD/units"
+          (cd units && systemd-analyze --user verify uictld.socket uictld.service)
           grep -q '^SocketMode=0600$' systemd/uictld.socket
       - name: the AppArmor profile parses
         run: |
@@ -89,13 +91,14 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-latest
+    # For the whole job: the suites run make too, and link what this built.
+    env:
+      CFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
+      LDFLAGS: -fsanitize=address,undefined
     steps:
       - uses: actions/checkout@v4
       - name: build with ASan and UBSan
-        run: |
-          make -B all lib \
-            CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
-            LDFLAGS="-fsanitize=address,undefined"
+        run: make -B all lib
       - name: the spec-vs-code suites, which need no device
         # These two check the document against the header and the daemon
         # against the document, each on its own daemon with no device.
