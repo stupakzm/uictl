@@ -121,8 +121,7 @@ def main():
     bound = registry_bindings()
     for name, exe in bound:
         # `uictl` stays unbound: /usr/bin/uictl does what its argv says and
-        # any process can run it, so exe= would add nothing; and the WIRE.md
-        # §9 vectors, a commit check against the live daemon, HELLO as it.
+        # any process can run it, so exe= would add nothing.
         if exe is None and name == "uictl":
             continue
         if exe is None:

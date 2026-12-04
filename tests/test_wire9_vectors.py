@@ -18,12 +18,12 @@ LIVE   the daemon actually answers the documented request bytes with
        half, both could agree with each other and disagree with the
        shipped daemon.
 
-Deliberately injects NOTHING. Every live vector is a handshake, a
-liveness probe, or a refusal, so this suite needs no EVIOCGRAB and
-cannot disturb the session. That is why it is safe to run first.
-
-Runs against an already-running daemon (shared mode): it only opens
-connections and reads replies.
+Starts its own daemon and never talks to the installed one: this is a
+commit check, and its verdict must not depend on what is installed,
+running or configured on the machine. The daemon is the real source with
+only uinput_open() replaced (tests/null_device.c), in a private HOME and
+XDG_RUNTIME_DIR with /etc/uictl hidden, so it can reach neither a real
+device nor the live socket.
 
 VA  the generator builds, and its output is identical to the block
     between the two markers in WIRE.md.
@@ -46,12 +46,13 @@ VF  N1 (payload_len one over the cap) is refused with ERR_TOO_LARGE and
     the connection is then closed by the daemon, header-only -- no
     payload is sent and none is read.
 """
-import os, re, socket, struct, subprocess, sys, tempfile
+import atexit, os, re, socket, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import run_all
 REPO = os.path.dirname(HERE)
 WIRE = os.path.join(REPO, "WIRE.md")
-SOCK = os.path.join(os.environ["XDG_RUNTIME_DIR"], "uictld.sock")
 HDR = "<HHIII"
 HDR_SIZE = struct.calcsize(HDR)
 BEGIN = "<!-- BEGIN GENERATED VECTORS -->"
@@ -64,11 +65,6 @@ def fail(msg):
     global ok
     ok = False
     print("FAIL: " + msg)
-
-
-def skip(msg):
-    print("SKIP: " + msg)
-    sys.exit(0)
 
 
 # ---- VA: the document is what the generator prints --------------------
@@ -212,6 +208,53 @@ if missing:
 
 # ---- the live half ----------------------------------------------------
 
+def start_daemon():
+    """Build and start the null-device daemon. Returns its socket path."""
+    root = tempfile.mkdtemp(prefix="uw9-", dir="/tmp")
+    atexit.register(run_all.remove_tree, root)
+    # Not named uictld: run_all refuses to start beside a process of that
+    # name, and a leftover of this one is harmless.
+    binp = os.path.join(root, "uictld-null")
+    b = subprocess.run([os.environ.get("CC", "cc"), "-D_GNU_SOURCE",
+                        "-std=c11", "-Wall", "-I", os.path.join(REPO, "src"),
+                        os.path.join(REPO, "src", "uictld.c"),
+                        os.path.join(REPO, "src", "platform", "uinput.c"),
+                        os.path.join(HERE, "null_device.c"),
+                        "-Wl,--wrap=uinput_open", "-o", binp],
+                       capture_output=True, text=True)
+    if b.returncode != 0:
+        fail("the null-device daemon did not build:\n" + b.stderr)
+        sys.exit(1)
+
+    run_dir = os.path.join(root, "r")
+    os.mkdir(run_dir, 0o700)
+    sock = os.path.join(run_dir, "uictld.sock")
+    errp = os.path.join(root, "stderr")
+    # A fresh environment: NOTIFY_SOCKET or LISTEN_FDS inherited from a
+    # service would point the daemon at somebody else's.
+    with open(errp, "w") as err:
+        d = subprocess.Popen(run_all.wrap([binp], "uictld-null", root),
+                             env={"PATH": os.environ["PATH"], "HOME": root,
+                                  "XDG_RUNTIME_DIR": run_dir},
+                             stdout=subprocess.DEVNULL, stderr=err)
+
+    def stop():
+        d.terminate()
+        d.wait(timeout=10)
+    atexit.register(stop)
+
+    deadline = time.monotonic() + 10
+    while "uictld: started" not in open(errp).read():
+        if d.poll() is not None or time.monotonic() > deadline:
+            fail("the null-device daemon did not start:\n" + open(errp).read())
+            sys.exit(1)
+        time.sleep(0.02)
+    return sock
+
+
+SOCK = start_daemon()
+
+
 def conn():
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
@@ -235,15 +278,6 @@ def read_frame(s):
         body += chunk
     return head + body, (ver, op, src, seq, plen)
 
-
-if not os.path.exists(SOCK):
-    skip("no daemon at %s (this suite is shared-mode)" % SOCK)
-
-try:
-    probe = conn()
-    probe.close()
-except OSError as e:
-    skip("cannot reach the daemon: %s" % e)
 
 # VB -- HELLO. Compare the fields 9.0 does not mark [varies]; read the
 # rest. proto_selected, and the whole 16-byte echoed header, are fixed.

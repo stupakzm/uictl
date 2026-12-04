@@ -98,8 +98,9 @@ jobs:
             LDFLAGS="-fsanitize=address,undefined"
       - name: the spec-vs-code suites, which need no device
         # These two check the document against the header and the daemon
-        # against the document. Both skip their daemon-dependent parts
-        # when nothing is listening, which is exactly the CI case.
+        # against the document. The first starts its own daemon with no
+        # device; the second skips that part when nothing is listening,
+        # which is exactly the CI case.
         env:
           XDG_RUNTIME_DIR: /tmp/xdg
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
