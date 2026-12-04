@@ -220,7 +220,8 @@ static void check_daemon(const char *pid) {
 }
 
 static void check_daemons(void) {
-  DIR *d = opendir("/proc");
+  int fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  DIR *d = fd < 0 ? NULL : fdopendir(fd);
   if (!d) {
     problem("cannot read /proc: %s", strerror(errno));
     return;
@@ -230,7 +231,7 @@ static void check_daemons(void) {
     char comm[64];
     struct stat st;
     if (e->d_name[0] < '0' || e->d_name[0] > '9' ||
-        fstatat(dirfd(d), e->d_name, &st, 0) < 0 || st.st_uid != getuid() ||
+        fstatat(fd, e->d_name, &st, 0) < 0 || st.st_uid != getuid() ||
         proc_line(e->d_name, "comm", comm, sizeof(comm)) < 0 ||
         strcmp(comm, "uictld") != 0)
       continue;
